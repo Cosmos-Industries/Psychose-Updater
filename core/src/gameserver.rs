@@ -34,7 +34,7 @@ pub fn base(from: &Location, reports: &str) -> Option<String> {
     match from {
         _ if !reports.is_empty() => Some(reports.trim_end_matches('/').into()),
         Location::Web { base } => Some(base.clone()),
-        Location::Github { .. } => None,
+        Location::Github { .. } | Location::Releases { .. } => None,
     }
 }
 
@@ -66,7 +66,7 @@ fn running(base: &str) -> Result<Running> {
 }
 
 /// `None` heißt: nicht feststellbar, zum Beispiel offline.
-pub fn want(from: &Location, reports: &str, game: &str, have: u64, latest: Option<&Latest>) -> Option<Want> {
+pub fn want(from: &Location, reports: &str, game: &str, have: u64, latest: Option<&Latest>, cache: &Path) -> Option<Want> {
     if let Some(run) = base(from, reports).and_then(|b| running(&b).ok()) {
         return Some(Want { run, reported: true });
     }
@@ -75,7 +75,7 @@ pub fn want(from: &Location, reports: &str, game: &str, have: u64, latest: Optio
     }
     let l = latest?;
     // GitHub liefert manchmal einige Minuten lang einen alten Stand, deshalb zählt hier nur ein neuerer
-    let mods = if l.sequence > have { shared(&from.release(l).ok()?) } else { BTreeMap::new() };
+    let mods = if l.sequence > have { shared(&from.release(l, cache).ok()?) } else { BTreeMap::new() };
     Some(Want { run: Running { version: l.version.clone(), sequence: l.sequence, mods }, reported: false })
 }
 

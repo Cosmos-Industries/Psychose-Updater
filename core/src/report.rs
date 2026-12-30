@@ -1,5 +1,5 @@
 //! Fehlerbericht für den Admin: ein lesbarer Text ohne Zugangsdaten und Benutzernamen.
-use crate::{history, http, launchers::{Dirs, Install}, problem::{Problem, excerpt}, setup::updater};
+use crate::{history, http, launchers::{Dirs, Install}, pruefen::{self, NAME, NOTE, plain}, problem::{Problem, excerpt}, setup::updater};
 use anyhow::{Result, bail};
 use std::{fmt::Write, fs, path::Path};
 
@@ -46,6 +46,7 @@ fn clean_line(l: &str) -> String {
 
 /// Der vollständige Bericht, genau so, wie er gesendet wird.
 pub fn build(dirs: &Dirs, p: &Problem, name: &str, note: &str) -> String {
+    let (name, note) = (&plain(name, NAME, false), &plain(note, NOTE, true));
     let mut t = String::new();
     let mut s = sysinfo::System::new();
     s.refresh_memory();
@@ -96,6 +97,9 @@ pub const TOPICS: [&str; 5] = ["Server", "Modpack", "Updater", "Launcher", "Sons
 
 /// Wunsch, Lob oder Problem, das der Spieler selbst schreibt. Nur bei einem Problem gehen technische Angaben mit.
 pub fn feedback(dirs: &Dirs, topic: &str, kind: &str, i: Option<&Install>, name: &str, note: &str, log: bool) -> Result<String> {
+    pruefen::input(name, NAME, "Dein Name")?;
+    pruefen::input(note, NOTE, "Deine Nachricht")?;
+    let (name, note) = (&plain(name, NAME, false), &plain(note, NOTE, true));
     if !TOPICS.contains(&topic) {
         bail!("Unbekannte Kategorie");
     }

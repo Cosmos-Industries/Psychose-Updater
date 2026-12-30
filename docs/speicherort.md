@@ -2,7 +2,20 @@
 
 Diese Seite erklärt alle Möglichkeiten. Wer nur loslegen will, nimmt die [Anleitung für den Server-Admin](server-admin.md).
 
-Der Updater kann das Pack aus einem öffentlichen GitHub-Repo oder von einem eigenen Webserver laden. Für Spieler ist beides gleich, nur die Adresse ist anders. Ein Wechsel ist möglich: erst am neuen Ort veröffentlichen, dann die Adresse bei allen umstellen.
+## Empfohlen: Modpack als GitHub-Release
+
+Adresse: `release:besitzer/repo`. Der Admin hängt eine `.mrpack`-Datei an ein Release, das neueste gilt, auch Alpha und Beta. Alle Schritte stehen in der [Anleitung](server-admin.md).
+
+- Die Serveradresse kommt aus der `servers.dat` im Modpack, der Changelog aus dem Text des Releases.
+- Regeln wie in `core/pack-regeln.beispiel.toml` können als `config/psychose-regeln.toml` im Modpack liegen. `name`, `minecraft` und `neoforge` sind dort nicht nötig.
+- Es gibt **keine Unterschrift** des Admins. Geschützt ist das Modpack durch das GitHub-Konto und die Prüfsummen.
+- Für den kurzen Einladungscode erzeugt die App `psychose-config.txt`. Ihr Inhalt kommt vor dem Bauen nach `core/vorgabe.txt`. Die Adresse steht darin nur verschlüsselt.
+
+Die folgenden Wege laden aus der App oder per Befehl hoch und unterschreiben jede Version.
+
+## Unterschriebene Versionen
+
+Der Updater kann das Pack auch aus dem Branch eines öffentlichen GitHub-Repos oder von einem eigenen Webserver laden. Für Spieler ist das gleich, nur die Adresse ist anders. Ein Wechsel ist möglich: erst am neuen Ort veröffentlichen, dann die Adresse bei allen umstellen.
 
 | | GitHub | Eigener Webserver |
 |---|---|---|
@@ -68,7 +81,7 @@ psychose publish --source /pfad/zur/instanz --to https://example.de/pack --folde
 In der App: beim ersten Start die Einladung einfügen, die der Admin unter „Speicherort“ kopiert. Sie sieht so aus: `github:besitzer/repo#OEFFENTLICHER_SCHLUESSEL`. Alles Weitere passiert von selbst. Ohne App geht es mit Befehlen:
 
 ```bash
-psychose setup --launcher prism --from github:besitzer/repo --key OEFFENTLICHER_SCHLUESSEL
+psychose setup --launcher prism --einladung 'EINLADUNG'
 ```
 
 `psychose launchers` zeigt, welche Launcher gefunden wurden. Eine vorhandene Instanz übernimmt `--dir /pfad/zum/spielordner` statt `--launcher`. Danach reichen:
@@ -87,7 +100,7 @@ Tasten, Grafik, Welten, eigene Mods und selbst geänderte Configs bleiben bei al
 Am besten im Startskript vor dem eigentlichen Start:
 
 ```bash
-psychose update --side server --dir /pfad/zum/server --from github:besitzer/repo --key OEFFENTLICHER_SCHLUESSEL
+psychose update --side server --dir /pfad/zum/server --einladung 'EINLADUNG'
 ```
 
 Der Befehl legt auch die Mod `psychose-server.jar` in den Server. Sie nennt den Apps über den Minecraft-Port die Version des Servers.
@@ -98,7 +111,7 @@ NeoForge wird auf dem Server nicht installiert, der Befehl nennt nur die nötige
 
 ## Serveradresse und Neustarts
 
-In der App unter „Speicherort“ oder in `pack-regeln.toml`:
+Bei Releases kommt die Adresse aus der Serverliste im Modpack. Neustartzeiten und eine andere Adresse stehen in `config/psychose-regeln.toml`. Bei den anderen Wegen: in der App unter „Speicherort“ oder in `pack-regeln.toml`:
 
 ```toml
 [server]
@@ -112,6 +125,8 @@ zone = "Europe/Berlin"
 
 ## Fehlerberichte und Feedback
 
-Sie kommen über den Minecraft-Port beim Server an, siehe [Anleitung für den Server-Admin](server-admin.md#3-minecraft-server). Aufgehoben werden höchstens 200 Stück mit je 512 KB. Lesen kann sie nur der Admin, in der App unter „Berichte“.
+Sie kommen über den Minecraft-Port beim Server an, siehe [Anleitung für den Server-Admin](server-admin.md#3-minecraft-server). Aufgehoben werden höchstens 200 Stück mit je 512 KB. Lesen kann sie nur der Admin, in der App unter „Berichte“. Texte sind auf 2000 Zeichen begrenzt, Steuerzeichen werden vor dem Senden und noch einmal beim Admin entfernt.
+
+Neue App-Versionen verteilt der Admin in der App unter „Speicherort“, „App für die Spieler“. Dafür braucht es einen „Fine-grained token“ für das Pack-Repo mit „Contents: Read and write“.
 
 Wer `psychose serve` nutzt, kann sie auch dorthin schicken lassen. Dann kommen Adresse und Token in der App unter „Eigener Server für Berichte“ hin. Erreicht die App keinen der beiden Wege, bekommt der Spieler eine Datei zum Weitergeben.

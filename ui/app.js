@@ -69,7 +69,7 @@ const pill=spring(y=>{const p=$(".pill");if(p)p.style.transform=`translateY(${y}
 async function go(view){S.view=view;S.q="";await load();draw(true);askServer();main.scrollTop=0;main.focus({preventScroll:true})}
 let navHtml="";
 function nav(){
-  const list=isSetup()?[["setup","Einrichtung"],["history","Verlauf"]]:VIEWS[S.role],bad=D.problems.length+used().filter(l=>l.hint).length;
+  const list=isSetup()?[["setup","Einrichtung"],["history","Verlauf"]]:VIEWS[S.role].filter(v=>!(S.role==="admin"&&S.admin?.release&&v[0]==="mods")),bad=D.problems.length+used().filter(l=>l.hint).length;
   const count={home:bad,publish:S.cmp?.changes?.length||0,reports:S.reports?.list?.length||0};
   const h=`<span class="pill"></span>`+list.map(([id,n])=>`<button data-go="${id}" ${id===S.view?'aria-current="page"':""}>${n}${count[id]?`<span class="count">${count[id]}</span>`:""}</button>`).join("");
   if(h!==navHtml){navHtml=h;$("#nav").innerHTML=h;const b=$("[aria-current]",$("#nav"));if(b)pill.set(b.offsetTop);$(".pill").hidden=!b}
@@ -151,7 +151,7 @@ const field=(k,label,info,val,extra="")=>`<div class="item field"><label class="
 
 const PAGE={
   setup(){
-    if(!D.source)return hero("Modpack verbinden","Füge die Einladung ein, die du vom Admin bekommen hast. Mehr musst du nicht eintragen.",`<form id="invite" class="invite"><input type="text" id="inv" value="${esc(S.invite)}" placeholder="https://… oder github:…" aria-label="Einladung" aria-describedby="inve" autocomplete="off" spellcheck="false"><button class="btn main">Verbinden</button></form>`)+`<p class="remove" id="inve" role="alert">${esc(S.inviteErr)}</p>${problems()}`;
+    if(!D.source)return hero("Modpack verbinden","Füge die Einladung ein, die du vom Admin bekommen hast. Mehr musst du nicht eintragen.",`<form id="invite" class="invite"><input type="text" id="inv" value="${esc(S.invite)}" placeholder="Einladungscode oder Einladung" aria-label="Einladung" aria-describedby="inve" autocomplete="off" spellcheck="false"><button class="btn main">Verbinden</button></form>`)+`<p class="remove" id="inve" role="alert">${esc(S.inviteErr)}</p>${problems()}`;
     const free=D.launchers.filter(l=>!l.used&&!D.pending.some(p=>p.kind===l.kind));
     return hero("Psychose einrichten",`Version ${esc(D.pack?.version||"")} steht bereit. Deine anderen Welten und Modpacks bleiben unberührt.`,`<button class="btn main" data-act="install" ${S.picked.size?"":"disabled"}>${esc(setupLabel())}</button>`+btn("adopt","Eigenen Ordner wählen"))+
       (D.job?"":problems()+pending()+(free.length?`<section class="sec"><h2>${free.length===1?"Ein Launcher gefunden":"In welchem Launcher möchtest du spielen?"}</h2>${free.length>1?`<p class="soft">${free.length} Launcher gefunden. Du kannst später jederzeit umziehen.</p>`:""}${pickLaunchers()}</section>`:D.pending.length?"":`<p class="note">Kein Launcher gefunden. Installiere zuerst einen, zum Beispiel Prism, oder wähle deinen Spielordner selbst aus.</p>`));
@@ -190,6 +190,7 @@ const PAGE={
     const head=(h,p)=>`<div class="head"><div><h1>${h}</h1><p class="sub">${p}</p></div></div>`;
     const from=`<div class="list"><div class="item"><span class="grow"><h3><label for="src">Quelle</label></h3><p class="mono">${esc(a.source||"Keine Instanz mit Mods gefunden")}</p></span><select id="src" data-sel="source">${a.sources.map(s=>`<option value="${esc(s.dir)}" ${s.dir===a.source?"selected":""}>${esc(s.name)}, ${esc(s.launcher)}, ${s.mods} Mods</option>`).join("")}${a.source&&!src?`<option selected>Eigener Ordner</option>`:""}</select>${btn("srcFolder","Anderer Ordner")}</div></div>`;
     if(D.job)return hero("","","");
+    if(a.release)return head("Neue Version herausgeben",`Aktuell ist ${D.pack?`Version ${esc(D.pack.version)}`:"noch nichts geladen"}.`)+`<ol class="howto"><li>Modpack im Launcher als <b>.mrpack</b> exportieren, zum Beispiel in Prism oder der Modrinth App. Mods, config und die Serverliste <span class="mono">servers.dat</span> mit auswählen.</li><li>Auf GitHub ein neues Release anlegen und die Datei anhängen. Der Text dort ist der Changelog.</li><li>Fertig. Alle Apps holen sich das neueste Release, auch Alpha und Beta. Der Server beim nächsten Neustart.</li></ol>${a.unknown?.length?`<p class="note"><b>Nicht bei Modrinth veröffentlicht:</b> ${esc(a.unknown.join(", "))}. Mods sind Programme und laufen bei allen Spielern. Liefere sie nur mit, wenn du der Quelle vertraust.</p>`:""}<p class="note">Das Repo ist öffentlich. Prüfe vorher, dass in den Configs keine Passwörter oder Tokens stehen.</p><div class="row-btn">${btn("copy","Adresse für neue Releases kopieren",{text:`https://github.com/${a.to.replace(/^release:|^https:\/\/github\.com\/|\/releases$/g,"")}/releases/new`},"main")}${btn("check","Jetzt prüfen")}</div>`;
     if(!a.to||!(a.token||a.folder))return head("Fast fertig","Trage noch ein, wo das Modpack liegen soll. Danach vergleicht der Updater von selbst.")+from+`<div class="row-btn"><button class="btn main" data-go="place">Speicherort eintragen</button></div>`;
     if(S.cmpErr)return head("Vergleich hat nicht geklappt",esc(S.cmpErr))+from+`<div class="row-btn">${btn("compare","Noch einmal","", "main")}</div>`;
     if(!c)return head("Vergleiche","")+from;
@@ -212,12 +213,12 @@ const PAGE={
     const a=S.admin;if(!a)return `<p class="empty">Lädt</p>`;
     const copy=(t,h,p)=>`<div class="item"><span class="grow"><h3>${h}</h3><p>${p}</p><p class="mono">${esc(t)}</p></span>${btn("copy","Kopieren",{text:t})}</div>`;
     return `<div class="head"><div><h1>Speicherort</h1><p class="sub">Von hier laden alle Spieler und der Server das Modpack.</p></div></div>
-    ${a.invite?`<div class="list">${copy(a.invite,"Einladung für Spieler","Diese Zeile fügen sie beim ersten Start ein.")}${copy(a.server,"Befehl für den Minecraft-Server","Vor dem Serverstart ausführen. Gleicht die Mods ab und richtet den Empfang von Feedback und Fehlerberichten ein.")}</div>`:""}
-    <form id="conf"><section class="sec"><h2>Hochladen</h2><div class="list">
-    ${field("to","Adresse","github:besitzer/repo oder https://dein-server.de/pack",a.to)}
-    ${field("token","Zugang",a.token?"Ist gespeichert und mit deinem Code verschlüsselt.":"GitHub-Token oder PSYCHOSE_TOKEN deines Servers.","",`type="password" placeholder="${a.token?"Unverändert":""}"`)}
-    ${field("folder","Ordner statt Hochladen","Für einen vorhandenen Webserver, sonst leer lassen.",a.folder||"")}</div></section>
-    <section class="sec"><h2>Modpack</h2><div class="list">
+    ${a.invite?`<div class="list">${a.preset?copy(a.preset.code,"Einladungscode",`Gilt nur für Apps mit dieser Config-Datei: ${esc(a.preset.file)}`):""}<div class="item"><span class="grow"><h3>${a.preset?"Neuer Code":"Kurzer Einladungscode"}</h3><p>${a.preset?"Erzeugt Code und Config-Datei neu. Neue Spieler brauchen dann auch die neue Datei.":"Erzeugt einen Code und eine verschlüsselte Config-Datei. Sie kommt neben das Programm oder fest in die App."}</p></span>${btn("preset","Erzeugen")}</div>${copy(a.invite,a.preset?"Lange Einladung":"Einladung für Spieler","Funktioniert mit jeder App, auch ohne Config-Datei.")}${copy(a.server,"Befehl für den Minecraft-Server","Vor dem Serverstart ausführen. Gleicht die Mods ab und richtet den Empfang von Feedback und Fehlerberichten ein.")}</div>`:""}
+    <form id="conf"><section class="sec"><h2>Modpack</h2><div class="list">
+    ${field("to","Adresse","besitzer/repo: Modpack als GitHub-Release. Oder github:besitzer/repo und https://dein-server.de/pack zum Hochladen aus der App.",a.to)}
+    ${field("token","Zugang",a.token?"Ist gespeichert und mit deinem Code verschlüsselt.":a.release?"Nur nötig, um neue Versionen der App zu verteilen. GitHub-Token mit Schreibrecht.":"GitHub-Token oder PSYCHOSE_TOKEN deines Servers.","",`type="password" placeholder="${a.token?"Unverändert":""}"`)}
+    ${a.release?"</div></section>":`${field("folder","Ordner statt Hochladen","Für einen vorhandenen Webserver, sonst leer lassen.",a.folder||"")}</div></section>
+    <section class="sec"><h2>Inhalt</h2><div class="list">
     ${field("minecraft","Minecraft","",a.minecraft)}${field("neoforge","NeoForge","Wird aus dem Launcher übernommen, wenn möglich.",a.neoforge)}
     ${field("include","Mitliefern","Ordner neben den Mods, mit Komma getrennt.",a.include.join(", "))}${field("exclude","Nie mitliefern","",a.exclude.join(", "))}</div></section>
     <section class="sec"><h2>Minecraft-Server</h2><div class="list">
@@ -225,7 +226,7 @@ const PAGE={
     ${field("game.restarts","Tägliche Neustarts",`Uhrzeiten mit Komma, zum Beispiel 04:00, 16:00. Zeitzone: ${esc(zone(a))}`,a.game.restarts.join(", "))}</div><p class="small soft" style="margin-top:.6rem">Gilt ab der nächsten Veröffentlichung.</p></section>
     <section class="sec"><h2>Eigener Server für Berichte</h2><div class="list">${field("reports","Server für Berichte","Normalerweise leer lassen: Berichte kommen über euren Minecraft-Server an. Nur mit „psychose serve“ ausfüllen.",a.reports||"")}
     ${field("reports_token","Zugang dafür","","",`type="password"`)}</div></section>
-    <section class="sec"><h2>Discord</h2><div class="list">${field("discord","Webhook",a.discord?"Ist gespeichert. Jede neue Version wird dort gemeldet.":"Meldet jede neue Version in eurem Kanal. In Discord unter Kanal bearbeiten, Integrationen.","",`type="password" placeholder="${a.discord?"Unverändert":""}"`)}</div>${a.discord?`<div class="row-btn">${btn("discordOff","Discord abschalten").replace("<button","<button type=\"button\"")}</div>`:""}</section>
+    <section class="sec"><h2>Discord</h2><div class="list">${field("discord","Webhook",a.discord?"Ist gespeichert. Jede neue Version wird dort gemeldet.":"Meldet jede neue Version in eurem Kanal. In Discord unter Kanal bearbeiten, Integrationen.","",`type="password" placeholder="${a.discord?"Unverändert":""}"`)}</div>${a.discord?`<div class="row-btn">${btn("discordOff","Discord abschalten").replace("<button","<button type=\"button\"")}</div>`:""}</section>`}
     <div class="row-btn"><button class="btn main">Speichern</button></div></form>
     <section class="sec"><h2>App für die Spieler</h2><div class="list"><div class="item"><span class="grow"><h3>${S.appInfo?.version?`Version ${esc(S.appInfo.version)} ist verteilt`:"Noch keine Version verteilt"}</h3><p>Wähle die Dateien „-setup.exe“ und „.AppImage“ vom Build. Installierte Apps erneuern sich danach von selbst.</p></span>${btn("appPublish","Dateien wählen")}</div>
     ${Object.entries(S.appInfo?.links||{}).map(([os,u])=>copy(u,os==="windows"?"Download für Windows":"Download für Linux","Zum Weitergeben an neue Spieler.")).join("")}</div></section>
@@ -299,7 +300,7 @@ function mods(){
   $("#chips").innerHTML=cats.map(c=>`<button class="chip" data-cat="${esc(c)}" aria-pressed="${S.cat===c}">${esc(c)}</button>`).join("")+(S.naming?`<input type="text" id="newcat" maxlength="24" placeholder="Name, dann Enter" aria-label="Name der Kategorie">`:`<button class="chip" data-act="newcat">Neue Kategorie</button>`);
   const hit=S.mods.filter(m=>(S.role!=="admin"||!m.own)&&(S.side==="all"||m.side==="both"||m.side===S.side)&&(S.cat==="Alle"||cat(m)===S.cat)&&m.name.toLowerCase().includes(S.q.trim().toLowerCase()))
     .sort((a,b)=>S.sort==="size"?(b.size||0)-(a.size||0):S.sort==="cat"?cat(a).localeCompare(cat(b),"de")||a.name.localeCompare(b.name,"de"):a.name.localeCompare(b.name,"de"));
-  const row=m=>{const i=S.mods.indexOf(m);return `<div class="item">${glyph(m.name)}<span class="grow"><h3>${esc(m.name)}</h3><p>${[m.version,m.own?"Deine Mod":SIDE[m.side],m.size?mb(m.size):m.side==="server"?"":m.on?"":"nicht geladen"].filter(Boolean).map(esc).join(", ")}</p></span>
+  const row=m=>{const i=S.mods.indexOf(m);return `<div class="item">${glyph(m.name)}<span class="grow"><h3>${esc(m.name)}</h3><p>${[m.version,m.own?"Deine Mod":SIDE[m.side],m.known===false?"nicht bei Modrinth":"",m.size?mb(m.size):m.side==="server"?"":m.on?"":"nicht geladen"].filter(Boolean).map(esc).join(", ")}</p></span>
     <select class="hide-s small" data-cats="${i}" aria-label="Kategorie von ${esc(m.name)}">${cats.slice(1).map(c=>`<option ${c===cat(m)?"selected":""}>${esc(c)}</option>`).join("")}</select>
     ${S.role==="admin"||!(m.own||m.optional)?"":`<input class="sw" type="checkbox" role="switch" data-mod="${i}" aria-label="${esc(m.name)} aktiv" ${m.on?"checked":""} ${D.job?"disabled":""}>`}</div>`};
   const groups=S.sort==="cat"?[...new Set(hit.map(cat))].map(c=>[c,hit.filter(m=>cat(m)===c)]):[[S.cat,hit]];
@@ -307,7 +308,7 @@ function mods(){
 }
 async function addFiles(files){
   if(!files.length)return;
-  try{const r=await call(S.role==="admin"?"admin_add":"own_add",{files});S.cmp=null;toast(r.added.length===1?"Mod hinzugefügt":`${r.added.length} Mods hinzugefügt`,r.added.join(", "))}catch(e){fail(e)}
+  try{const r=await call(S.role==="admin"?"admin_add":"own_add",{files});S.cmp=null;toast(r.added.length===1?"Mod hinzugefügt":`${r.added.length} Mods hinzugefügt`,r.warning||r.added.join(", "))}catch(e){fail(e)}
 }
 
 /* ---------- Dialoge ---------- */
@@ -323,21 +324,21 @@ async function reportDialog(id){
   const p=D.problems.find(p=>p.id===id);if(!p)return;
   const d=dialog(`<form><h2>Fehler melden</h2><p class="soft">${esc(p.title)}. Der Bericht geht erst an den Admin, wenn du auf Senden klickst.</p>
     <label class="stack">Dein Name (freiwillig)<input type="text" name="name" maxlength="40" value="${esc(store("name")||"")}"></label>
-    <label class="stack">Was hast du gerade gemacht? (freiwillig)<textarea name="note" maxlength="1000"></textarea></label>
+    <label class="stack">Was hast du gerade gemacht? (freiwillig)<textarea name="note" maxlength="2000"></textarea><span class="small soft num" id="left"></span></label>
     <details><summary>Genau das wird gesendet</summary><textarea class="mono small" id="preview" readonly aria-label="Inhalt des Berichts"></textarea></details>
     <p class="small soft">Zugangsdaten, dein Benutzername und IP-Adressen sind entfernt.</p><p class="remove" role="alert" id="rerr"></p>
     <div class="row-btn">${CLOSE}<button class="btn main">Senden</button></div></form>`,"Fehler melden");
   sender(d,f=>["report",{id,name:f.name.value,note:f.note.value}],{id},"Bericht gesendet","Danke, der Admin kann jetzt nachsehen.");
 }
 /* Feedback beginnt mit seiner Kategorie, alles andere sind Fehlerberichte */
-const topicOf=x=>TOPICS.find(t=>x.title.startsWith(`${t}, `))||"Fehler";
+const topicOf=x=>TOPICS.find(t=>(x.title||"").startsWith(`${t}, `))||"Fehler";
 const topics=l=>{const have=["Alle",...new Set(l.map(topicOf))];if(!have.includes(S.topic))S.topic="Alle";
   return have.length<3?"":`<div class="chips">${have.map(t=>`<button class="chip" data-topic="${t}" aria-pressed="${S.topic===t}">${t}</button>`).join("")}</div>`};
 const TOPICS=["Server","Modpack","Updater","Launcher","Sonstiges"];
 const KINDS=[["wish","Wunsch"],["praise","Lob"],["problem","Problem"]];
 function feedbackDialog(){
   const d=dialog(`<form><h2>Feedback geben</h2><label class="stack">Worum geht es?<select name="topic">${TOPICS.map(t=>`<option>${t}</option>`).join("")}</select></label><fieldset class="kinds"><legend class="sr">Art</legend>${KINDS.map(([v,n],i)=>`<label><input type="radio" name="kind" value="${v}" ${i?"":"checked"}>${n}</label>`).join("")}</fieldset>
-    <label class="stack">Deine Nachricht<textarea name="note" maxlength="2000" required></textarea></label>
+    <label class="stack">Deine Nachricht<textarea name="note" maxlength="2000" required></textarea><span class="small soft num" id="left"></span></label>
     <label class="stack">Dein Name (freiwillig)<input type="text" name="name" maxlength="40" value="${esc(store("name")||"")}"></label>
     <label id="flog" hidden><input type="checkbox" name="log"> Log von Minecraft mitschicken, das hilft beim Suchen</label>
     <details><summary>Genau das wird gesendet</summary><textarea class="mono small" id="preview" readonly aria-label="Inhalt der Nachricht"></textarea></details>
@@ -347,7 +348,8 @@ function feedbackDialog(){
 /* Vorschau halten und genau diesen Text senden */
 function sender(d,ask,extra,title,thanks){
   const f=$("form",d),build=async()=>{const [cmd,a]=ask(f);return $("#preview",d).value=(await api.call(cmd,a)).text};
-  let t=0;f.oninput=()=>{ask(f);clearTimeout(t);t=setTimeout(()=>build().catch(()=>{}),350)};
+  const left=()=>$("#left",d).textContent=`${f.note.value.length} von ${f.note.maxLength} Zeichen`;left();
+  let t=0;f.oninput=()=>{left();ask(f);clearTimeout(t);t=setTimeout(()=>build().catch(()=>{}),350)};
   f.onsubmit=async e=>{e.preventDefault();const b=$(".main",f);b.disabled=true;b.textContent="Wird gesendet";clearTimeout(t);store("name",f.name.value);
     try{
       const text=await build(),[cmd,a]=ask(f),r=await api.call(cmd,{...a,...extra,text});
@@ -396,7 +398,7 @@ async function adminLoad(compare){
     S.admin=await api.call("admin_status");draw();
     api.call("admin_reports").then(r=>S.reports=r,e=>S.reports={err:msg(e)}).then(()=>S.role==="admin"&&draw());
     api.call("admin_app").then(r=>S.appInfo=r,()=>{}).then(()=>S.role==="admin"&&draw());
-    if(compare&&S.admin.source&&S.admin.to&&(S.admin.token||S.admin.folder))await runCompare();
+    if(compare&&S.admin.source&&S.admin.to&&!S.admin.release&&(S.admin.token||S.admin.folder))await runCompare();
   }catch(e){fail(e)}
 }
 async function runCompare(){
@@ -434,6 +436,7 @@ const ACT={
     $("form",d).onsubmit=async e=>{e.preventDefault();try{await api.call("admin_rule",{file,action,url:e.target.url.value.trim()});d.close();runCompare()}catch(x){$("[role=alert]",d).textContent=msg(x)}}},
   publish:async b=>{const r=await call("admin_publish",{version:S.version,notes:S.notes},b);S.cmp=null;S.notes="";toast(`Version ${r.version} ist veröffentlicht`,`Alle Spieler bekommen sie automatisch.${r.discord?` In Discord kam nichts an: ${r.discord}.`:""}`);await adminLoad(true)},
   feedback:()=>feedbackDialog(), appNow:async b=>{b.disabled=true;await api.updateApp()},
+  preset:async b=>{await call("admin_preset",{},b);toast("Code und Config-Datei sind fertig","Der Code steht oben zum Kopieren.");await adminLoad()},
   appPublish:async b=>{const files=await api.pick("app");if(!files.length)return;const r=await call("admin_app_publish",{files},b);toast(`App ${r.version} ist verteilt`,"Alle Spieler bekommen sie automatisch.");await adminLoad()},
   discordOff:async b=>{await call("admin_config",{discord_off:true},b);await adminLoad()},
   readReport:async b=>{const {text}=await api.call("admin_report",{id:b.dataset.id});dialog(`<h2>Bericht</h2><textarea class="mono small tall" readonly aria-label="Bericht">${esc(text)}</textarea><div class="row-btn"><button class="btn main" data-close>Schließen</button></div>`,"Bericht").classList.add("wide")},
@@ -454,7 +457,7 @@ document.addEventListener("submit",e=>{
   if(e.target.id==="conf"){e.preventDefault();const v={},b=$(".main",e.target);b.disabled=true;
     for(const i of e.target.querySelectorAll("[data-conf]"))v[i.dataset.conf]=/clude$/.test(i.dataset.conf)?i.value.split(",").map(x=>x.trim()).filter(Boolean):i.value;
     const list=x=>x.split(",").map(x=>x.trim()).filter(Boolean),g=k=>{const x=v["game."+k];delete v["game."+k];return x.trim()};
-    v.game={address:g("address"),name:g("name"),restarts:list(g("restarts")).map(t=>t.replace(/^(\d):/,"0$1:")),zone:zone(S.admin)};
+    if("game.address" in v)v.game={address:g("address"),name:g("name"),restarts:list(g("restarts")).map(t=>t.replace(/^(\d):/,"0$1:")),zone:zone(S.admin)};
     api.call("admin_config",v).then(()=>{toast("Gespeichert","Der Zugang ist mit deinem Code verschlüsselt.");last="";return adminLoad(true)}).catch(fail).finally(()=>b.disabled=false)}
 });
 document.addEventListener("input",e=>{const t=e.target;if(t.id==="q"){S.q=t.value;mods()}if(t.id==="notes")S.notes=t.value;if(t.id==="version")S.version=t.value;if(t.id==="inv")S.invite=t.value});

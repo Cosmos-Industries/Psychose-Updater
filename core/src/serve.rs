@@ -111,8 +111,8 @@ impl Host {
         if *rq.method() == Method::Post && id.is_empty() {
             let mut data = Vec::new();
             rq.as_reader().take(MAX_REPORT as u64 + 1).read_to_end(&mut data)?;
-            if data.len() > MAX_REPORT || std::str::from_utf8(&data).is_err() {
-                return Ok((413, "Bericht ist zu groß oder kein Text".into()));
+            if data.len() > MAX_REPORT || std::str::from_utf8(&data).map_or(true, |t| t.trim().is_empty()) {
+                return Ok((413, "Bericht ist leer, zu groß oder kein Text".into()));
             }
             let _one = self.write.lock().unwrap_or_else(|e| e.into_inner());
             let file = dir.join(format!("{}.txt", &sha256(&data)[..16]));

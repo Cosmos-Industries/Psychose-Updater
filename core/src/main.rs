@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use psychose::{gameserver, problem, publish, history, launchers::*, location::Location, pack::Side, publish::*, serve::Host, setup::*, sign, step::Step, transfer::What, update::{Report, Updater}};
+use psychose::{gameserver, problem, publish, history, launchers::*, location::Location, pack::Side, publish::*, serve::Host, setup::*, sign, step::Step, transfer::What, update::{Report, Updater}, vorgabe};
 use std::{collections::BTreeMap, io::{IsTerminal, Write}, path::{Path, PathBuf}, sync::Mutex, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 /// Psychose Updater
@@ -13,11 +13,14 @@ struct Cli {
 
 #[derive(Args)]
 struct Source {
-    /// Speicherort: github:besitzer/repo oder https://pack.example.de
-    #[arg(long, env = "PSYCHOSE_FROM", default_value = option_env!("PSYCHOSE_DEFAULT_FROM").unwrap_or(""))]
+    /// Einladung vom Admin, enthält alles Nötige
+    #[arg(long, env = "PSYCHOSE_EINLADUNG", default_value = "")]
+    einladung: String,
+    /// Speicherort: release:besitzer/repo, github:besitzer/repo oder https://pack.example.de
+    #[arg(long, env = "PSYCHOSE_FROM", default_value = "")]
     from: String,
     /// Öffentlicher Schlüssel eines Admins, mehrere mit Komma
-    #[arg(long = "key", env = "PSYCHOSE_KEYS", value_delimiter = ',', default_value = option_env!("PSYCHOSE_DEFAULT_KEYS").unwrap_or(""))]
+    #[arg(long = "key", env = "PSYCHOSE_KEYS", value_delimiter = ',', default_value = "")]
     keys: Vec<String>,
 }
 
@@ -155,9 +158,13 @@ enum Cmd {
 
 impl Source {
     fn open(self) -> Result<(Location, Vec<String>)> {
+        if !self.einladung.trim().is_empty() {
+            let q = vorgabe::open(&vorgabe::text(), &self.einladung)?;
+            return Ok((q.from.parse()?, q.keys));
+        }
         let keys: Vec<String> = self.keys.into_iter().filter(|k| !k.trim().is_empty()).collect();
         if self.from.is_empty() || keys.is_empty() {
-            bail!("Speicherort (--from) und Admin-Schlüssel (--key) fehlen");
+            bail!("Die Einladung fehlt (--einladung)");
         }
         Ok((self.from.parse()?, keys))
     }
@@ -346,7 +353,7 @@ fn run(cli: Cli) -> Result<()> {
             let note = || -> Result<Option<String>> {
                 let Some(st) = u.state()? else { return Ok(None) };
                 let latest = from.latest(&q.keys).ok();
-                let m = gameserver::want(&from, &st.reports, &st.listed, st.sequence, latest.as_ref()).and_then(|w| gameserver::mismatch(&st, &w));
+                let m = gameserver::want(&from, &st.reports, &st.listed, st.sequence, latest.as_ref(), &dirs.cache()).and_then(|w| gameserver::mismatch(&st, &w));
                 m.iter().for_each(|m| println!("Hinweis: {m}"));
                 Ok(m)
             };
@@ -414,7 +421,7 @@ fn run(cli: Cli) -> Result<()> {
                 return Ok(());
             };
             let (from, keys) = match Quelle::read(&dir) {
-                Ok(q) if source.from.is_empty() => (q.from.parse()?, q.keys),
+                Ok(q) if source.from.is_empty() && source.einladung.trim().is_empty() => (q.from.parse()?, q.keys),
                 _ => source.open()?,
             };
             let u = Updater { dir, cache: dirs.cache(), side, keys };
@@ -443,7 +450,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Changelog { source } => {
             let (from, keys) = source.open()?;
-            for e in from.release(&from.latest(&keys)?)?.meta.changelog {
+            for e in from.release(&from.latest(&keys)?, &dirs.cache())?.meta.changelog {
                 println!("Version {}", e.version);
                 if !e.notes.is_empty() {
                     println!("{}", e.notes);

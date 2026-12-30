@@ -3,7 +3,7 @@ Ein automatischer Updater für das Client Modpack der TGI, für Windows und Linu
 
 Er richtet das Modpack im vorhandenen Launcher ein, hält es bei jedem Spielstart aktuell und trägt den Server in die Serverliste ein. Tasten, Configs, Welten und eigene Mods bleiben erhalten.
 
-**Stand:** Unter Linux durchgespielt. Die App unter Windows, echte Launcher und das Veröffentlichen auf GitHub sind noch nicht ausprobiert. Fertige Pakete gibt es als Alpha unter [Releases](https://github.com/Cosmos-Industries/Psychose-Updater/releases).
+**Stand:** Unter Linux durchgespielt. Die App unter Windows, echte Launcher, echtes GitHub und ein echter Tunnel sind noch nicht ausprobiert. Fertige Pakete gibt es als Alpha unter [Releases](https://github.com/Cosmos-Industries/Psychose-Updater/releases).
 
 ## Für Spieler
 
@@ -15,7 +15,7 @@ Klappt etwas nicht, sagt die App warum und bietet „Fehler melden“ an. Wünsc
 
 ## Für den Admin
 
-Alles Schritt für Schritt steht in der [Anleitung für den Server-Admin](docs/server-admin.md).
+Modpack als `.mrpack` exportieren und auf GitHub als Release hochladen, mehr braucht es für eine neue Version nicht. Die Einrichtung steht Schritt für Schritt in der [Anleitung für den Server-Admin](docs/server-admin.md).
 
 ## Mehr
 
@@ -38,7 +38,7 @@ cd app && cargo run
 cd app && npx @tauri-apps/cli@2 build
 ```
 
-Mit `PSYCHOSE_DEFAULT_FROM` und `PSYCHOSE_DEFAULT_KEYS` beim Bauen ist das Modpack schon eingetragen, dann brauchen die Spieler keine Einladung. Fertige Pakete für Tests hängen auf GitHub am Workflow „App“.
+Steht in `core/vorgabe.txt` der Inhalt der `psychose-config.txt` aus dem Admin-Bereich, reicht den Spielern der kurze Einladungscode. Fertige Pakete für Tests hängen auf GitHub am Workflow „App“.
 
 ## Schutz vor Geheimnissen
 

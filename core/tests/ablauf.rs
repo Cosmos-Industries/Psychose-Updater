@@ -180,8 +180,7 @@ impl World {
             w.jar(f, p, c);
         }
         put(&w.src("mods/eigene.jar"), "nur beim admin");
-        put(&w.src("mods/social-credit-2.jar"), "selbst gehostet \u{1}");
-        fs::write(w.src("mods/social-credit-2.jar"), [0xff, 0xfe, 0, 1]).unwrap();
+        fs::write(w.src("mods/social-credit-2.jar"), w.mod_jar("", "", "socialcredit", "selbst gehostet")).unwrap();
         put(&w.src("config/a b/größe.toml"), "x = 1");
         put(&w.src("config/pflicht.toml"), "p = 1");
         put(&w.src("config/geheim.toml"), "botToken = \"abcdefgh12345\"");
@@ -280,7 +279,7 @@ fn ablauf(kind: &str) {
     let w = World::new(kind);
     let p = w.publish("1.0");
     assert_eq!(p.changes.len(), 5, "{:?}", p.changes);
-    assert_eq!(p.warnings.len(), 1, "{:?}", p.warnings);
+    assert_eq!(p.warnings.len(), 2, "{:?}", p.warnings);
     assert!(w.plan(&w.target(), "1.1").err().unwrap().to_string().contains("nichts geändert"));
     assert!(w.plan(&w.target(), "1.0").err().unwrap().to_string().contains("gibt es schon"));
 
@@ -291,7 +290,7 @@ fn ablauf(kind: &str) {
     assert_eq!((r.added.len(), r.version.as_str()), (6, "1.0"), "{r:?}");
     assert_eq!(r.versions["neoforge"], "21.1.200");
     assert_eq!(text(&w.dir("mods/create-1.jar")), "create 1");
-    assert_eq!(fs::read(w.dir("mods/social-credit-2.jar")).unwrap(), [0xff, 0xfe, 0, 1]);
+    assert_eq!(fs::read(w.dir("mods/social-credit-2.jar")).unwrap(), fs::read(w.src("mods/social-credit-2.jar")).unwrap());
     assert_eq!(text(&w.dir("config/a b/größe.toml")), "x = 1");
     for f in ["mods/map-1.jar", "mods/eigene.jar", "config/alt.bak"] {
         assert!(!w.dir(f).exists(), "{f}");
@@ -327,7 +326,7 @@ fn ablauf(kind: &str) {
     assert_eq!(text(&w.dir("config/a b/größe.toml")), "x = 99");
     assert_eq!(text(&w.dir("config/pflicht.toml")), "p = 99");
     assert!(!w.dir("mods/create-1.jar").exists() && !w.dir("mods/sodium-1.jar").exists() && w.dir("mods/map-1.jar").exists());
-    let log = w.at.release(&w.at.latest(&w.updater().keys).unwrap()).unwrap().meta.changelog;
+    let log = w.at.release(&w.at.latest(&w.updater().keys).unwrap(), &w.dir("cache")).unwrap().meta.changelog;
     assert_eq!(log.iter().map(|e| e.version.as_str()).collect::<Vec<_>>(), ["1.1", "1.0"]);
 
     // Zurückrollen, danach nicht sofort wieder aktualisieren
@@ -513,7 +512,7 @@ fn boese_packs() {
         let (index, ih) = to_toml(&Index { hash_format: "sha256".into(), files: vec![IndexFile { file: path.into(), hash: hash.clone(), hash_format: None, metafile: false, preserve: false }] }).unwrap();
         let (pack, ph) = to_toml(&Pack { name: "x".into(), author: "".into(), version: "1".into(), pack_format: DEFAULT_FORMAT.into(), index: IndexRef { file: "index.toml".into(), hash_format: "sha256".into(), hash: ih }, versions: BTreeMap::new() }).unwrap();
         let meta = serde_json::to_vec(&Meta::default()).unwrap();
-        let l = Latest { format: 1, sequence: 1, version: "1".into(), path: "versions/1".into(), pack_sha256: ph, meta_sha256: sha256(&meta) };
+        let l = Latest { format: 1, sequence: 1, version: "1".into(), path: "versions/1".into(), pack_sha256: ph, meta_sha256: sha256(&meta), changelog: vec![] };
         let r = Release::load(&l, |p, _| Ok(match p.rsplit('/').next().unwrap() { "index.toml" => index.clone(), "pack.toml" => pack.clone(), _ => meta.clone() }));
         assert_eq!(r.is_ok(), ok, "{path}");
     }
@@ -766,7 +765,7 @@ fn app(w: &World, d: &Dirs) -> (App, Arc<Mutex<Vec<Event>>>) {
     let events = Arc::new(Mutex::new(Vec::new()));
     let (e, exe) = (events.clone(), w.tmp.path().join("cli"));
     fs::write(&exe, "programm").unwrap();
-    let mut app = App::new(d.clone(), exe, Quelle::default(), Box::new(move |x| e.lock().unwrap().push(x)));
+    let mut app = App::new(d.clone(), exe, String::new(), Box::new(move |x| e.lock().unwrap().push(x)));
     app.modrinth = w.modrinth.clone();
     (app, events)
 }
@@ -1359,4 +1358,153 @@ fn feedback_ueber_den_minecraft_port() {
     got.lock().unwrap().0 = false;
     let r = a.call("feedback", f).unwrap();
     assert!(r["sent"] == false && Path::new(r["file"].as_str().unwrap()).is_file(), "{r}");
+}
+
+#[test]
+fn feedback_grenzen() {
+    let w = World::new("ordner");
+    let (a, _) = app(&w, &w.dirs());
+    let f = |name: &str, note: &str| a.call("feedback", json!({"topic": "Server", "kind": "wish", "name": name, "note": note}));
+    assert!(f("", &"x".repeat(2001)).unwrap_err().to_string().contains("höchstens 2000"));
+    assert!(f(&"x".repeat(41), "hallo").is_err());
+    let t = f("Mia\nUrsache: falsch", "<script>alert(1)</script>\u{202e}\u{1b}[2J").unwrap()["text"].as_str().unwrap().to_string();
+    assert!(t.contains("Von: Mia Ursache: falsch\n") && !t.contains(['\u{202e}', '\u{1b}']), "{t}");
+    assert!(a.call("feedback", json!({"topic": "Server", "kind": "wish", "text": "x".repeat(600 << 10)})).unwrap_err().to_string().contains("zu groß"));
+}
+
+fn mrpack(files: Value, neo: &str, over: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Write;
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let o = zip::write::SimpleFileOptions::default();
+    z.start_file("modrinth.index.json", o).unwrap();
+    z.write_all(json!({"formatVersion": 1, "game": "minecraft", "versionId": "x", "name": "P", "files": files, "dependencies": {"minecraft": "1.21.1", neo: "21.1.200"}}).to_string().as_bytes()).unwrap();
+    for (n, b) in over {
+        z.start_file(*n, o).unwrap();
+        z.write_all(b).unwrap();
+    }
+    z.finish().unwrap().into_inner()
+}
+
+/// Der Admin lädt eine .mrpack-Datei als Release hoch, Client und Server holen sie sich. Alles Weitere steckt im Modpack.
+#[test]
+fn modpack_als_release() {
+    let w = World::new("ordner");
+    let hash = |c: &str| digest("sha512", c.as_bytes()).unwrap();
+    let file = |p: &str, c: &str, server: &str| json!({"path": format!("mods/{p}"), "hashes": {"sha512": hash(c)}, "env": {"client": "required", "server": server}, "downloads": [format!("{}/cdn/{}", w.modrinth, hash(c))]});
+    let own = w.mod_jar("eigene.jar", "", "eigene", "1");
+    let list = Arc::new(Mutex::new(Vec::<(Value, Vec<u8>)>::new()));
+    let l = list.clone();
+    let host = Arc::new(Mutex::new(String::new()));
+    let h = host.clone();
+    let base = http(move |_, url, _, _| {
+        let l = l.lock().unwrap();
+        if url == "/releases" {
+            return (200, json!(l.iter().map(|x| x.0.clone()).collect::<Vec<_>>()).to_string().into_bytes());
+        }
+        match url.strip_prefix("/d/").and_then(|n| l.iter().find(|x| x.0["tag_name"] == n)) {
+            Some((_, b)) => (200, b.clone()),
+            None => (404, vec![]),
+        }
+    });
+    *h.lock().unwrap() = base.clone();
+    let release = |tag: &str, day: u32, b: Vec<u8>| {
+        let v = json!({"tag_name": tag, "prerelease": true, "published_at": format!("2026-12-{day:02}T10:00:00Z"), "body": format!("Text {tag}"),
+            "assets": [{"name": "quelle.txt", "browser_download_url": "x"}, {"name": "Psychose.mrpack", "browser_download_url": format!("{base}/d/{tag}"), "digest": format!("sha256:{}", psychose::util::sha256(&b)), "updated_at": format!("2026-12-{day:02}T10:00:00Z")}]});
+        list.lock().unwrap().insert(0, (v, b));
+    };
+    let servers = b"\x0a\0\0\x09\0\x07servers\x0a\0\0\0\x01\x08\0\x04name\0\x03TGI\x08\0\x02ip\0\x0c127.0.0.1:19\0\0";
+    let rules = b"[[mod]]\nmatch = \"eigene*\"\nname = \"Eigene Mod\"\ncategory = \"Selbst\"\n[server]\nrestarts = [\"04:00\"]\nzone = \"UTC\"\naddress = \"\"\n";
+    let over: Vec<(&str, &[u8])> = vec![("overrides/mods/eigene.jar", &own), ("overrides/config/a.toml", b"a = 1"), ("overrides/config/seite.toml", b"beide"), ("client-overrides/config/seite.toml", b"client"),
+        ("overrides/options.txt", b"weg"), ("overrides/saves/W/level.dat", b"weg"), ("overrides/servers.dat", servers), ("overrides/config/psychose-regeln.toml", rules), ("overrides/mods/.index/x.pw.toml", b"weg")];
+    release("v1-alpha", 1, mrpack(json!([file("sodium-1.jar", "sodium 1", "required"), file("create-1.jar", "create 1", "required")]), "neoforge", &over));
+
+    let Location::Releases { list: url, home, .. } = format!("release:{base}").parse().unwrap() else { panic!() };
+    let at = Location::Releases { list: url, home, modrinth: w.modrinth.clone() };
+    let up = |dir: &str, side| {
+        fs::create_dir_all(w.dir(dir)).unwrap();
+        Updater { dir: w.dir(dir), cache: w.dir("cache"), side, keys: vec![] }
+    };
+    let (c, s) = (up("c", Side::Client), up("s", Side::Server));
+    let go = |u: &Updater| u.update(&at, &BTreeMap::new(), false, &|_| {}).unwrap();
+    let r = go(&c);
+    assert_eq!((r.version.as_str(), r.server.as_deref()), ("v1-alpha", Some("127.0.0.1:19")));
+    go(&s);
+    assert_eq!(text(&w.dir("c/config/seite.toml")), "client");
+    assert_eq!(text(&w.dir("s/config/seite.toml")), "beide");
+    assert_eq!(fs::read(w.dir("c/mods/eigene.jar")).unwrap(), own);
+    assert!(w.dir("c/mods/sodium-1.jar").is_file() && !w.dir("s/mods/sodium-1.jar").exists(), "reine Client-Mod auf dem Server");
+    assert!(w.dir("s/mods/create-1.jar").is_file());
+    for p in ["options.txt", "saves", "config/psychose-regeln.toml", "mods/.index"] {
+        assert!(!w.dir("c").join(p).exists() && !w.dir("s").join(p).exists(), "{p}");
+    }
+    assert!(go(&c).current);
+
+    // Neue Beta: eigene Config bleibt, Changelog entsteht von selbst
+    put(&w.dir("c/config/a.toml"), "a = 2");
+    w.jars.lock().unwrap().insert(hash("create 2"), ("Create".into(), "create 2".into()));
+    release("v2-beta", 2, mrpack(json!([file("create-2.jar", "create 2", "required")]), "neoforge", &[("overrides/config/a.toml", b"a = 3"), ("overrides/servers.dat", servers)]));
+    let r = go(&c);
+    assert_eq!((r.version.as_str(), r.kept.len()), ("v2-beta", 1), "{r:?}");
+    assert!(!w.dir("c/mods/create-1.jar").exists() && !w.dir("c/mods/eigene.jar").exists());
+    let log = at.release(&at.latest(&[]).unwrap(), &w.dir("cache")).unwrap().meta.changelog;
+    assert_eq!((log.len(), log[0].notes.as_str(), log[1].version.as_str()), (2, "Text v2-beta", "v1-alpha"));
+    let lines: Vec<String> = log[0].changes.iter().map(|c| c.text.clone()).collect();
+    assert!(lines.contains(&"Create 1 auf 2".into()) && lines.contains(&"Eigene Mod".into()), "{lines:?}");
+
+    // Falsche Datei: nichts passiert. Gelöschtes Release: das davor gilt wieder.
+    release("v3", 3, mrpack(json!([file("create-2.jar", "create 2", "required")]), "forge", &[]));
+    assert!(c.update(&at, &BTreeMap::new(), false, &|_| {}).unwrap_err().to_string().contains("NeoForge"));
+    release("v3b", 3, mrpack(json!([file("create-2.jar", "create 2", "required")]), "neoforge", &[("overrides/config/neu.toml", b"x")]));
+    list.lock().unwrap()[0].1[40] ^= 1;
+    assert!(c.update(&at, &BTreeMap::new(), false, &|_| {}).unwrap_err().to_string().contains("Prüfsumme"));
+    assert_eq!(c.state().unwrap().unwrap().version, "v2-beta");
+    list.lock().unwrap().drain(..3);
+    assert_eq!(go(&c).version, "v1-alpha");
+    for (bad, what) in [("overrides/config/x.exe", "Programm"), ("server-overrides/server.properties", "Server-Admin"), ("overrides/mods/kein-zip.jar", "keine gültige Mod")] {
+        release("v4", 4, mrpack(json!([file("create-2.jar", "create 2", "required")]), "neoforge", &[(bad, b"x")]));
+        let e = c.update(&at, &BTreeMap::new(), false, &|_| {}).unwrap_err().to_string();
+        assert!(e.contains(what), "{e}");
+        list.lock().unwrap().remove(0);
+    }
+    let mut fremd = file("create-2.jar", "create 2", "required");
+    fremd["downloads"] = json!(["https://example.org/a.jar"]);
+    release("v4", 4, mrpack(json!([fremd]), "neoforge", &[]));
+    assert!(c.update(&at, &BTreeMap::new(), false, &|_| {}).unwrap_err().to_string().contains("nicht von Modrinth"));
+    list.lock().unwrap().remove(0);
+    for bad in ["overrides/../x", "overrides/config/../../../x", "overrides//tmp/x", "overrides/mods/../../x.jar"] {
+        release("v4", 4, mrpack(json!([file("create-2.jar", "create 2", "required")]), "neoforge", &[(bad, b"x")]));
+        let _ = c.update(&at, &BTreeMap::new(), false, &|_| {});
+        assert!(!w.dir("x").exists() && !w.dir("x.jar").exists() && !w.tmp.path().join("x").exists() && !Path::new("/tmp/x").exists(), "{bad}");
+        list.lock().unwrap().remove(0);
+    }
+}
+
+/// Admin erzeugt Config-Datei und Code, der Spieler schaltet mit dem Code frei.
+#[test]
+fn einladungscode() {
+    let w = World::new("ordner");
+    w.publish("1");
+    let d = w.dirs();
+    prism(&d);
+    let (a, _) = app(&w, &d);
+    a.call("admin_create", json!({"code": "geheim-geheim"})).unwrap();
+    a.call("admin_config", json!({"to": w.quelle().from})).unwrap();
+    assert!(a.call("admin_status", json!({})).unwrap()["preset"].is_null());
+    a.call("admin_preset", json!({})).unwrap();
+    let s = a.call("admin_status", json!({})).unwrap();
+    let text = fs::read_to_string(s["preset"]["file"].as_str().unwrap()).unwrap();
+    let q = psychose::vorgabe::open(&text, s["preset"]["code"].as_str().unwrap()).unwrap();
+    assert_eq!((q.from, q.keys), (w.quelle().from, vec![s["public"].as_str().unwrap().to_string()]));
+    // Anderer Speicherort: der alte Code passt nicht mehr dazu
+    a.call("admin_config", json!({"to": "release:o/r"})).unwrap();
+    let s = a.call("admin_status", json!({})).unwrap();
+    assert!(s["preset"].is_null() && s["release"] == true && s["server"].as_str().unwrap().contains("--einladung 'release:o/r#"), "{s}");
+
+    let (mut b, _) = app(&w, &d);
+    assert!(b.call("source", json!({"invite": "AAAAA-AAAAA-AAAAA-AAAAA"})).unwrap_err().to_string().contains("kennt das Modpack noch nicht"));
+    let (file, code) = psychose::vorgabe::create(einladung(&w)["invite"].as_str().unwrap()).unwrap();
+    b.vorgabe = file;
+    assert!(b.call("source", json!({"invite": "AAAAA-AAAAA-AAAAA-AAAAA"})).is_err());
+    b.call("source", json!({"invite": code})).unwrap();
+    assert_eq!(b.call("state", json!({})).unwrap()["source"], w.quelle().from);
 }

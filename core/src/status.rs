@@ -1,4 +1,5 @@
 //! Fragt den Minecraft-Server direkt nach seinem Status, wie die Serverliste im Spiel.
+use crate::pruefen::plain;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{io::{Read, Write}, net::{TcpStream, ToSocketAddrs}, time::{Duration, Instant}};
@@ -116,7 +117,7 @@ pub(crate) fn handshake(address: &str) -> Result<Vec<u8>> {
 pub fn ask(address: &str, wait: Duration) -> Result<Status> {
     let start = Instant::now();
     let mut s = connect(address, wait)?;
-    let ping = start.elapsed();
+    let mut ping = start.elapsed();
     let mut out = handshake(address)?;
     out.extend([1, 0]);
     s.write_all(&out)?;
@@ -132,7 +133,13 @@ pub fn ask(address: &str, wait: Duration) -> Result<Status> {
     }
     let n = read_varint(&mut r)?;
     let v: serde_json::Value = serde_json::from_slice(r.get(..n).context("Ungültige Antwort")?)?;
+    // Hinter einem Tunnel misst der Verbindungsaufbau nur den Weg bis zum Tunnel, deshalb fragt ein Ping den Server selbst
+    let mut pong = [0; 10];
+    let sent = Instant::now();
+    if s.write_all(&frame(&[1, 0, 0, 0, 0, 0, 0, 0, 1])).and_then(|()| s.read_exact(&mut pong)).is_ok() && pong[..2] == [9, 1] {
+        ping = sent.elapsed();
+    }
     let p = &v["players"];
-    let names = p["sample"].as_array().into_iter().flatten().filter_map(|x| x["name"].as_str()).filter(|n| !n.is_empty() && *n != "Anonymous Player").map(String::from);
-    Ok(Status { online: p["online"].as_u64().unwrap_or(0), max: p["max"].as_u64().unwrap_or(0), names: names.collect(), version: v["version"]["name"].as_str().unwrap_or("").into(), ping: ping.as_millis() as u64 })
+    let names = p["sample"].as_array().into_iter().flatten().filter_map(|x| x["name"].as_str()).filter(|n| !n.is_empty() && *n != "Anonymous Player").take(100).map(|n| plain(n, 40, false));
+    Ok(Status { online: p["online"].as_u64().unwrap_or(0), max: p["max"].as_u64().unwrap_or(0), names: names.collect(), version: plain(v["version"]["name"].as_str().unwrap_or(""), 60, false), ping: ping.as_millis() as u64 })
 }

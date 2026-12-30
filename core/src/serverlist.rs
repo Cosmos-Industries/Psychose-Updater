@@ -75,6 +75,36 @@ fn string(s: &str) -> Option<Vec<u8>> {
     Some([&u16::try_from(s.len()).ok()?.to_be_bytes(), s.as_bytes()].concat())
 }
 
+/// Name und Adresse des ersten Servers in der Liste
+pub fn first(data: &[u8]) -> Option<(String, String)> {
+    let mut n = Nbt(data, 0);
+    (n.byte()? == 10).then_some(())?;
+    n.text()?;
+    while let t @ 1.. = n.byte()? {
+        if n.text()? != b"servers" || t != 9 {
+            n.skip(t, 0)?;
+            continue;
+        }
+        if n.byte()? != 10 || n.len()? == 0 {
+            return None;
+        }
+        let (mut name, mut ip) = (String::new(), String::new());
+        while let t @ 1.. = n.byte()? {
+            let to = match n.text()? {
+                b"name" if t == 8 => &mut name,
+                b"ip" if t == 8 => &mut ip,
+                _ => {
+                    n.skip(t, 0)?;
+                    continue;
+                }
+            };
+            *to = String::from_utf8(n.text()?.to_vec()).ok()?;
+        }
+        return (!ip.is_empty()).then_some((name, ip));
+    }
+    None
+}
+
 fn edit(data: &[u8], old: &str, name: &str, address: &str) -> Option<Vec<u8>> {
     let field = |k: &str, v: &str| Some([vec![8], string(k)?, string(v)?].concat());
     let entry = [field("name", name)?, field("ip", address)?, vec![0]].concat();
@@ -139,6 +169,8 @@ mod tests {
         assert!(has(&b, "a.de:25570") == 1 && has(&b, "b.de") == 1);
         let c = edit(&b, "a.de:25570", "Psychose", "neu.de").unwrap();
         assert!(has(&c, "a.de:25570") == 0 && has(&c, "neu.de") == 1 && has(&c, "b.de") == 1);
+        assert_eq!(first(&b), Some(("Zwei".into(), "b.de".into())));
+        assert!(first(&empty).is_none() && first(&b[..40]).is_none());
         assert!(edit(b"\x0a\0\0\x09\0\x07servers\0\0\0\0\0\0", "", "P", "a.de").is_some_and(|d| has(&d, "a.de") == 1));
         for n in 0..b.len() - 1 {
             assert!(edit(&b[..n], "", "P", "c.de").is_none(), "abgeschnitten bei {n}");

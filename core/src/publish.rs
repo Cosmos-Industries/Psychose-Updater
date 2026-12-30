@@ -1,4 +1,5 @@
 //! Vergleicht die lokale Instanz des Admins mit der letzten Version und veröffentlicht den neuen Stand.
+use crate::pruefen::forbidden;
 use crate::{http::{self, Method}, location::{Location, encode}, pack::*, sign, status::GameServer, step::{Progress, Step}, util::*};
 use anyhow::{Context, Result, bail};
 use base64::{Engine, prelude::BASE64_STANDARD as B64};
@@ -13,8 +14,11 @@ pub const MODRINTH: &str = "https://api.modrinth.com";
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rules {
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub minecraft: String,
+    #[serde(default)]
     pub neoforge: String,
     /// Ordner oder Dateien, die neben den Mods mitgeliefert werden, zum Beispiel "config"
     #[serde(default)]
@@ -107,6 +111,9 @@ impl Target {
         if let Some(f) = folder {
             return Ok(Target::Folder(f));
         }
+        if let Location::Releases { home, .. } = to {
+            return Target::new(home, None, token);
+        }
         let token = token.filter(|t| !t.trim().is_empty()).context("Zum Hochladen fehlt der Zugang: Umgebungsvariable PSYCHOSE_TOKEN setzen")?;
         let token = token.trim().to_string();
         Ok(match to {
@@ -114,6 +121,7 @@ impl Target {
                 Target::Github { api: format!("{api}/repos/{owner}/{repo}"), repo: format!("{owner}/{repo}"), branch: branch.clone(), token, head: None }
             }
             Location::Web { base } => Target::Server { base: base.clone(), token },
+            Location::Releases { .. } => unreachable!(),
         })
     }
 
@@ -301,7 +309,7 @@ fn slug(s: &str) -> String {
     s.split('-').filter(|x| !x.is_empty()).collect::<Vec<_>>().join("-")
 }
 
-fn category(tags: &[Value]) -> &'static str {
+pub(crate) fn category(tags: &[Value]) -> &'static str {
     let has = |t: &[&str]| tags.iter().any(|x| t.contains(&x.as_str().unwrap_or("")));
     match () {
         _ if has(&["library"]) => "Bibliothek",
@@ -314,7 +322,7 @@ fn category(tags: &[Value]) -> &'static str {
 }
 
 /// Sucht Mods über ihre Prüfsumme: Prüfsumme → (Version, Projekt)
-fn lookup(api: &str, hashes: &[String]) -> Result<BTreeMap<String, (Value, Value)>> {
+pub(crate) fn lookup(api: &str, hashes: &[String]) -> Result<BTreeMap<String, (Value, Value)>> {
     if hashes.is_empty() {
         return Ok(BTreeMap::new());
     }
@@ -409,6 +417,7 @@ pub fn plan(d: &Draft, target: &Target, key: &SigningKey) -> Result<Plan> {
             u.clone()
         } else if rule.host {
             let data = fs::read(d.source.join("mods").join(&file))?;
+            crate::pruefen::jar(std::io::Cursor::new(&data), &file)?;
             let path = format!("files/{}/{file}", &sha256(&data)[..16]);
             safe_rel(&path)?;
             let url = d.public.url(&path);
@@ -426,6 +435,9 @@ pub fn plan(d: &Draft, target: &Target, key: &SigningKey) -> Result<Plan> {
             optional: rule.optional,
             project: hit.as_ref().and_then(|h| text(&h.1["project_id"])),
         };
+        if hit.is_none() {
+            warnings.push(format!("{} ist nicht bei Modrinth veröffentlicht. Nur mitliefern, wenn du der Quelle vertraust", info.name));
+        }
         let mut update = BTreeMap::new();
         if let Some((_, v, _)) = &hit {
             let t = [("mod-id", &v["project_id"]), ("version", &v["id"])];
@@ -469,6 +481,9 @@ pub fn plan(d: &Draft, target: &Target, key: &SigningKey) -> Result<Plan> {
     list.dedup();
     for path in list.into_iter().filter(|p| !d.rules.exclude.iter().any(|x| matches(x, p))) {
         safe_rel(&path)?;
+        if let Some(why) = forbidden(&path) {
+            bail!("{path} kann nicht ins Modpack: {why}. Trage die Datei unter „Nie mitliefern“ ein.");
+        }
         let data = fs::read(d.source.join(&path))?;
         let text = std::str::from_utf8(&data).unwrap_or_default();
         if let Some(what) = certain_secret(text) {
@@ -503,7 +518,7 @@ pub fn plan(d: &Draft, target: &Target, key: &SigningKey) -> Result<Plan> {
         versions,
     })?;
     let mb = serde_json::to_vec_pretty(&meta)?;
-    let latest = Latest { format: 1, sequence: before.map_or(1, |l| l.sequence + 1), version: d.version.into(), path: base.clone(), pack_sha256: ph, meta_sha256: sha256(&mb) };
+    let latest = Latest { format: 1, sequence: before.map_or(1, |l| l.sequence + 1), version: d.version.into(), path: base.clone(), pack_sha256: ph, meta_sha256: sha256(&mb), changelog: vec![] };
     files.extend([(format!("{base}/index.toml"), ib), (format!("{base}/pack.toml"), pb), (format!("{base}/psychose.json"), mb)]);
 
     // Der Stand muss sich so lesen lassen, wie ihn die Spieler lesen
@@ -513,7 +528,7 @@ pub fn plan(d: &Draft, target: &Target, key: &SigningKey) -> Result<Plan> {
 }
 
 /// Changelog aus dem Vergleich zweier Versionen
-fn diff(old: &Meta, new: &Meta) -> Vec<Change> {
+pub(crate) fn diff(old: &Meta, new: &Meta) -> Vec<Change> {
     let id = |m: &ModInfo| m.project.clone().unwrap_or_else(|| m.name.clone());
     let of = |m: &Meta| -> BTreeMap<String, ModInfo> { m.mods.iter().map(|x| (id(x), x.clone())).collect() };
     let (a, b) = (of(old), of(new));

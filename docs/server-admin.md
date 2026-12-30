@@ -1,73 +1,94 @@
 # Anleitung für den Server-Admin
 
-Am Ende laden alle Spieler das Modpack von GitHub, der Server holt sich seine Mods beim Neustart und Feedback landet bei dir. Dauert einmalig etwa eine halbe Stunde.
+Der Psychose Updater hält das Modpack bei allen Spielern und auf dem Server aktuell. Du exportierst das Modpack und lädst es auf GitHub als Release hoch, den Rest macht das Programm. Das hier ist eine **Alpha zum Testen**. Die Einrichtung dauert einmalig etwa 20 Minuten.
 
-Gebraucht werden: die App (Client-Release), das Programm `psychose` (Server-Release), ein GitHub-Konto und deine Instanz mit dem Modpack.
+Du brauchst:
 
-## 1. GitHub-Repo für das Modpack
+- die App `…-setup.exe` (Windows) oder `….AppImage` (Linux)
+- das Programm für den Server: `psychose-server-linux-x64.tar.gz` oder `psychose-server-windows-x64.zip`
+- ein GitHub-Konto
+- einen Launcher, der `.mrpack` exportiert, zum Beispiel Prism oder die Modrinth App
 
-1. Ein neues, **öffentliches** Repo anlegen, zum Beispiel `psychose-pack`. Es darf leer sein. Es ist nicht das Repo mit dem Programm.
-2. Unter GitHub, Settings, Developer settings einen „Fine-grained token“ erstellen: nur dieses Repo, „Contents: Read and write“.
+**Vorher:** Teste auf einer Kopie des Serverordners, nicht auf dem echten Server. Der Updater sichert die Welt nicht.
 
-Alles im Modpack ist für jeden lesbar, auch die Configs und die Serveradresse. Passwörter gehören dort nicht hinein. Findet der Updater eindeutige Zugangsdaten (GitHub-Token, Discord-Webhook, Schlüssel), bricht er ab und lädt nichts hoch. Bei Verdacht auf ein Passwort warnt er. Verlass dich nicht nur darauf, sondern sieh die Configs selbst durch.
+## 1. Modpack auf GitHub legen
+
+1. Auf GitHub ein neues, **öffentliches** Repo anlegen, zum Beispiel `psychose-pack`.
+2. In der Instanz den Server in die Serverliste eintragen. Diese Adresse bekommen alle Spieler. Steht dort nur ein Server, ist es der richtige, sonst zählt der oberste. Läuft er nicht auf Port 25565, gehört der Port dazu.
+3. Instanz als **Modrinth-Pack (`.mrpack`)** exportieren. Anhaken: `mods`, `config`, `servers.dat` und was sonst zum Modpack gehört, zum Beispiel `kubejs`.
+4. Im Repo auf „Releases“, „Create a new release“: Version als Tag eintragen (zum Beispiel `v4.0-alpha`), die `.mrpack`-Datei anhängen, im Text die Änderungen beschreiben, veröffentlichen.
+
+Alles im Modpack ist für jeden lesbar, auch Configs und die Serveradresse. **Sieh die Configs vorher auf Passwörter und Tokens durch, das prüft hier niemand für dich.**
 
 ## 2. App als Admin einrichten
 
 1. App öffnen, **Strg+Umschalt+A** drücken und einen Code mit mindestens 8 Zeichen festlegen.
-2. Unter „Speicherort“ eintragen: `github:besitzer/psychose-pack`, den Token, die Serveradresse und die Neustartzeiten.
-3. **Die Schlüsseldatei sichern**, zum Beispiel auf einem USB-Stick. Ohne sie und den Code kann niemand mehr Updates veröffentlichen. Wird sie gestohlen, brauchen alle eine neue Einladung.
-4. Unter „Veröffentlichen“ die Instanz wählen, Änderungen ansehen, veröffentlichen.
-5. Unter „Speicherort“ die Einladung kopieren und an die Spieler schicken.
+2. Unter „Speicherort“ bei „Adresse“ dein Repo eintragen, zum Beispiel `deinname/psychose-pack`, und speichern. Ein GitHub-Token ist nicht nötig.
+3. Die **lange Einladung** kopieren und an die Spieler schicken. Sie fügen sie einmal in die App ein.
+4. Die Schlüsseldatei sichern (ganz unten auf der Seite). Ohne sie und deinen Code kannst du Feedback nicht mehr lesen.
+
+**Kurzer Einladungscode (später):** „Erzeugen“ macht einen kurzen Code und die verschlüsselte Datei `psychose-config.txt`. Der Code funktioniert nur in Apps, die diese Datei kennen. Schick die Datei an die Person, die die App baut, dann ist sie in der nächsten Version fest eingebaut. Zum Ausprobieren kannst du sie auch neben das Programm legen.
 
 ## 3. Minecraft-Server
 
-Das ist der einzige Schritt auf dem Server. Den Befehl aus der App („Befehl für den Minecraft-Server“) ins Startskript setzen, vor den eigentlichen Start:
+1. Paket entpacken, zum Beispiel neben den Serverordner. NeoForge muss schon installiert sein, das Programm nennt nur die nötige Version.
+2. Den „Befehl für den Minecraft-Server“ aus der App kopieren und den Pfad anpassen. Er gehört ins Startskript, vor den eigentlichen Start:
 
 ```bash
-./psychose update --side server --dir /pfad/zum/server --from github:besitzer/psychose-pack --key OEFFENTLICHER_SCHLUESSEL || echo "Update nicht möglich, starte mit der alten Version"
+./psychose update --side server --dir /pfad/zum/server --einladung 'EINLADUNG' || echo "Update nicht möglich, starte mit der alten Version"
 ```
 
-Er macht zwei Dinge:
+3. Server starten. Im Log steht: „Feedback und Fehlerberichte kommen auf dem Minecraft-Port an“.
 
-- **Abgleich:** Er holt die Mods für den Server.
-- **Briefkasten:** Er legt die kleine Mod `psychose-server.jar` dazu. Sie nimmt Feedback und Fehlerberichte an und nennt den Apps die Version des Servers.
+Der Befehl holt die Mods für den Server und legt die kleine Mod `psychose-server.jar` dazu. Sie nimmt Feedback an und nennt den Apps die Version des Servers. Das läuft über den normalen Minecraft-Port. Der Tunnel braucht **keine weitere Freigabe**. Der Server selbst muss aber GitHub und Modrinth erreichen können.
 
-Der Briefkasten nutzt den normalen Minecraft-Port, also dieselbe Verbindung, über die auch gespielt wird. Ein Tunnel oder eine Firewall braucht deshalb **keine weitere Freigabe**. Die Berichte sind für dich verschlüsselt, auch der Server kann sie nicht lesen. Du findest sie in der App unter „Berichte“.
+## 4. Bitte testen
 
-Gut zu wissen:
-
-- Beim ersten Mal vorher eine Kopie des Serverordners machen. Der Updater hebt ersetzte Mods auf, sichert aber **nicht** die Welt.
-- NeoForge installiert der Befehl nicht. Er nennt die nötige Version.
-- Die Neustarts macht weiter euer Server selbst. Die Zeiten in der App sind nur die Anzeige für die Spieler.
-- Läuft euer Server nicht auf Port 25565, gehört der Port zur Adresse in der App, zum Beispiel `mc.example.de:25570`. Das gilt auch, wenn die Domain den Port über einen SRV-Eintrag versteckt.
-- Steht im Tunnel ein Proxy wie Velocity oder BungeeCord, kommt Feedback nicht durch, weil der selbst auf Anfragen antwortet. Ein reiner TCP-Tunnel ist in Ordnung.
-- Ist der Server aus, bekommt der Spieler eine Datei, die er dir schicken kann.
-
-## 4. Neue Version der App verteilen
-
-Die Dateien `-setup.exe` und `.AppImage` aus dem Client-Release laden und in der App unter „Speicherort“, „App für die Spieler“ auswählen. Installierte Apps erneuern sich danach von selbst. Dort stehen auch die Download-Links für neue Spieler.
-
-Ein Rückgang auf eine ältere App ist nicht vorgesehen, dafür braucht es eine neue Nummer.
-
-## 5. Discord (freiwillig)
-
-In Discord beim Kanal unter Integrationen einen Webhook anlegen und in der App unter „Speicherort“ eintragen. Jede neue Version des Modpacks wird dort gemeldet.
-
-## Wo was Geheimes liegt
-
-| Was | Wo | Geschützt durch |
+| Nr. | Was | So sollte es sein |
 |---|---|---|
-| Admin-Schlüssel | nur auf deinem PC | deinen Code |
-| GitHub-Token, Webhook | nur auf deinem PC | den Admin-Schlüssel |
+| 1 | Einladung in der App einfügen, Launcher wählen | Modpack wird installiert, der Server steht in der Serverliste |
+| 2 | Übersicht in der App | Server ist online, mit Spielerzahl |
+| 3 | Aus dem Launcher spielen und auf den Server gehen | Klappt ohne weitere Handgriffe |
+| 4 | Einstellungen, „Feedback geben“ | „Feedback gesendet“, **auch über den Tunnel** |
+| 5 | Admin-Bereich, „Berichte“ | Die Nachricht ist da und lesbar |
+| 6 | Taste und eine Config ändern, dann ein neues Release hochladen | Die App aktualisiert von selbst, deine Änderungen bleiben |
+| 7 | Server neu starten | Er holt sich dieselbe Version |
+| 8 | Eigene Client-Mod hinzufügen, dann Update | Die Mod bleibt |
+| 9 | Neues Release hochladen, aber den Server noch nicht neu starten | Die App weist auf unterschiedliche Versionen hin, das Spiel startet trotzdem |
 
-Nichts davon steht im Programm, in einem Repo oder in der Einladung. Der Schlüssel in der Einladung ist der öffentliche Teil und darf jeder sehen. Ist ein Zugang doch einmal öffentlich geworden: sofort sperren und neu anlegen, Löschen allein reicht nicht.
+**Zurückmelden:** Nummer, was passiert ist, Windows oder Linux, welcher Launcher. Bei Fehlern in der App „Fehler melden“ benutzen oder die angebotene Datei schicken, beim Server die Ausgabe des Befehls und `logs/latest.log`.
+
+Noch nie ausprobiert und deshalb besonders interessant: die App unter Windows, echte Launcher und euer echter Tunnel.
+
+## 5. Neue Version herausgeben
+
+Exportieren, Release anlegen, fertig. Es zählt immer das **neueste** Release mit einer `.mrpack`-Datei, auch Alpha und Beta. Entwürfe zählen nicht. Die Apps prüfen alle 30 Minuten und vor jedem Spielstart, der Server bei jedem Neustart.
+
+- **Etwas ist kaputt?** Das Release löschen, dann gilt wieder das vorherige.
+- **Entfernte Mods** verschwinden auch bei Spielern und Server. Bei Mods für die Weltgenerierung vorher ein Backup machen.
+- **Nur Client oder nur Server:** Bei Mods von Modrinth erkennt das Programm es selbst.
+- **Feineres** wie Neustartzeiten, Kategorien oder optionale Mods steht freiwillig in `config/psychose-regeln.toml`, siehe Beispiel im Server-Paket.
+
+## Sicherheit
+
+- **Mods sind Programme.** Kein Updater erkennt sicher, ob eine Mod schädlich ist. Nimm nur Mods aus Quellen, denen du vertraust. Die App zeigt an, welche Mods nicht bei Modrinth veröffentlicht sind.
+- Abgelehnt werden: Programme und Skripte wie `.exe`, `.bat` oder `.sh`, Mods aus anderen Quellen als Modrinth, CurseForge, GitHub und GitLab, unbekannte Mod-Dateien mit versteckten Programmen, veränderte Downloads und Dateien des Servers wie `server.properties`. Welten, Tasten und `options.txt` im Modpack werden übergangen.
+- **Wer ins Pack-Repo schreiben darf, verteilt Mods an alle.** Schalte bei GitHub die Zwei-Faktor-Anmeldung ein und gib niemandem unnötig Zugriff.
+- Der Einladungscode gilt für alle und lässt sich weitergeben. Er versteckt nur, wo das Modpack liegt. Einzelne Personen sperrst du mit der Whitelist aus, die solltest du ohnehin einschalten.
+- Feedback ist auf 2000 Zeichen begrenzt und wird nur als Text angezeigt. Es ist für dich verschlüsselt, auch der Server kann es nicht lesen. Der Server nimmt höchstens 40 Nachrichten pro Stunde an und bewahrt 200 auf. Lösche also erledigte.
 
 ## Wenn etwas klemmt
 
 | Meldung | Ursache |
 |---|---|
-| „… ist privat“ | Das Pack-Repo muss öffentlich sein |
-| „verweigert den Zugriff“ | Der Token hat kein Schreibrecht auf „Contents“ oder ist abgelaufen |
-| „Der Server kennt deinen Admin-Schlüssel nicht“ | Im Befehl aus Schritt 3 steht ein anderer Schlüssel, oder der Server wurde seitdem nicht neu gestartet |
-| Spieler sehen die neue Version nicht | GitHub braucht bis zu 5 Minuten |
-| Eine Mod ist nicht bei Modrinth | In „Veröffentlichen“ entscheiden: Link, selbst hochladen (nur mit Erlaubnis) oder nicht mitliefern |
+| „Es gibt noch kein Release mit einer .mrpack-Datei“ | Release ist ein Entwurf, oder die Datei fehlt |
+| „… antwortet mit Fehler 404“ | Das Pack-Repo ist privat oder falsch geschrieben |
+| „… antwortet mit Fehler 403“ oder 429 | GitHub erlaubt 60 Abfragen pro Stunde je Internetanschluss. Später geht es wieder, gespielt werden kann trotzdem |
+| „… kommt nicht von Modrinth, CurseForge, GitHub oder GitLab“ | Die Mod-Datei beim Export selbst ins Modpack legen |
+| „Der Server kennt deinen Admin-Schlüssel nicht“ | Im Startbefehl steht eine alte Einladung, oder der Server wurde seitdem nicht neu gestartet |
+| Feedback wird nur als Datei angeboten | Der Server ist aus, `psychose-server.jar` fehlt, oder im Tunnel steckt ein Proxy wie Velocity oder BungeeCord. Ein reiner TCP-Tunnel ist in Ordnung |
+| Server wird als „nicht erreichbar“ angezeigt | Der Port fehlt in der Adresse. SRV-Einträge der Domain löst die App nicht auf |
+
+## Weitere Möglichkeiten
+
+Das Modpack aus der App heraus hochladen, einen eigenen Webserver nutzen, Discord-Meldungen und neue App-Versionen verteilen: siehe `speicherort.md` im Repo des Updaters.

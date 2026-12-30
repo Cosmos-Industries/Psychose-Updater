@@ -1,4 +1,5 @@
 //! packwiz-Format (pack.toml, index.toml, *.pw.toml) plus unsere Zusatzdatei psychose.json.
+use crate::pruefen::forbidden;
 use crate::util::{digest, safe_rel, sha256};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -17,6 +18,9 @@ pub struct Latest {
     pub path: String,
     pub pack_sha256: String,
     pub meta_sha256: String,
+    /// nur bei Modpack-Releases, sonst steht der Changelog in psychose.json
+    #[serde(skip)]
+    pub changelog: Vec<Entry>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
@@ -197,6 +201,8 @@ pub enum Fetch {
     Url(String),
     /// Pfad am Speicherort des Packs
     Pack(String),
+    /// Datei in einem geladenen Modpack-Release
+    Zip { file: std::path::PathBuf, name: String },
 }
 
 pub struct Release {
@@ -215,6 +221,29 @@ fn checked(what: &str, data: Vec<u8>, format: &str, hash: &str) -> Result<Vec<u8
 
 fn parse<T: serde::de::DeserializeOwned>(what: &str, data: &[u8]) -> Result<T> {
     toml::from_str(std::str::from_utf8(data)?).with_context(|| format!("{what} ist kein gültiges packwiz-Format"))
+}
+
+/// Welten, Tasten und Serverliste gehören dem Spieler. Erwartet den Pfad in Kleinbuchstaben.
+pub fn protected(low: &str) -> bool {
+    matches!(low.split('/').next().unwrap_or(""), ".psychose" | "saves" | "world" | "screenshots" | "options.txt" | "optionsof.txt" | "optionsshaders.txt" | "servers.dat" | "journeymap" | "xaero")
+}
+
+pub fn check<'a>(items: impl Iterator<Item = &'a Item>) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for i in items {
+        safe_rel(&i.path)?;
+        let low = i.path.to_lowercase();
+        if protected(&low) {
+            bail!("Das Pack darf {} nicht verändern", i.path);
+        }
+        if let Some(why) = forbidden(&low) {
+            bail!("Das Pack darf {} nicht mitliefern: {why}", i.path);
+        }
+        if !seen.insert(low) {
+            bail!("{} ist doppelt im Pack", i.path);
+        }
+    }
+    Ok(())
 }
 
 impl Release {
@@ -254,18 +283,7 @@ impl Release {
             Ok(Item { path, format: m.download.hash_format.clone(), hash: m.download.hash.clone(), source: Fetch::Url(m.download.url.clone()), side: m.side, managed: Some(m), preserve: false })
         };
         let items = parallel(&index.files, one)?;
-        let mut seen = BTreeSet::new();
-        for i in &items {
-            safe_rel(&i.path)?;
-            let low = i.path.to_lowercase();
-            let top = low.split('/').next().unwrap_or("");
-            if matches!(top, ".psychose" | "saves" | "world" | "screenshots" | "options.txt" | "optionsof.txt" | "optionsshaders.txt" | "servers.dat" | "journeymap" | "xaero") {
-                bail!("Das Pack darf {} nicht verändern", i.path);
-            }
-            if !seen.insert(low) {
-                bail!("{} ist doppelt im Pack", i.path);
-            }
-        }
+        check(items.iter())?;
         Ok(Release { latest: latest.clone(), versions: pack.versions, meta, items })
     }
 }

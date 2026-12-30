@@ -1,5 +1,5 @@
 //! Admin-Bereich der App: Schlüssel entsperren, Instanz vergleichen, veröffentlichen.
-use crate::{appupdate, discord, engine::{Engine, parse_invite}, history, http, launchers::*, link, location::Location, pack::Change, publish::*, sign, status::GameServer, step::Step, update::read_json, util::*};
+use crate::{pruefen, appupdate, discord, engine::{Engine, parse_invite}, history, http, launchers::*, link, location::Location, pack::Change, publish::*, setup::Quelle, sign, status::GameServer, step::Step, update::read_json, util::*, vorgabe};
 use anyhow::{Context, Result, bail};
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -211,6 +211,7 @@ impl Engine {
                 self.add_mods(&args::<A>(v)?.files, &to)
             }
             "publish" => self.publish(&key, v),
+            "preset" => self.preset(&key),
             "app" => {
                 let c = self.conf()?;
                 if c.to.is_empty() {
@@ -233,7 +234,7 @@ impl Engine {
                         _ => {}
                     }
                 }
-                let game = self.rules()?.server.address;
+                let game = self.game_address()?;
                 if !game.is_empty() {
                     match link::list(&game, &key) {
                         Ok(Some(l)) => {
@@ -249,6 +250,10 @@ impl Engine {
                     }
                 }
                 Ok(list.map_or(json!({"off": true}), |mut l| {
+                    // Schreiben darf jeder, auch an der App vorbei
+                    for (k, max) in [("title", 160), ("from", pruefen::NAME), ("cause", 400)] {
+                        l.iter_mut().filter(|x| x.is_object()).for_each(|x| x[k] = pruefen::plain(x[k].as_str().unwrap_or_default(), max, false).into());
+                    }
                     l.sort_by_key(|x| std::cmp::Reverse(x["time"].as_u64()));
                     json!({"list": l})
                 }))
@@ -256,9 +261,9 @@ impl Engine {
             "report" | "report_done" => {
                 let id = v["id"].as_str().unwrap_or_default();
                 if let Some(id) = id.strip_prefix("mc-") {
-                    let game = self.rules()?.server.address;
+                    let game = self.game_address()?;
                     if name == "report" {
-                        return Ok(json!({"text": link::get(&game, &key, id)?}));
+                        return Ok(json!({"text": pruefen::plain(&link::get(&game, &key, id)?, crate::report::MAX, true)}));
                     }
                     link::delete(&game, &key, id)?;
                     return Ok(json!({}));
@@ -270,7 +275,7 @@ impl Engine {
                 if code != 200 {
                     bail!("Der Server antwortet mit Fehler {code}: {}", http::short(&body));
                 }
-                Ok(json!({"text": String::from_utf8_lossy(&body)}))
+                Ok(json!({"text": pruefen::plain(&String::from_utf8_lossy(&body), crate::report::MAX, true)}))
             }
             _ => bail!("Unbekannter Befehl admin_{name}"),
         }
@@ -317,6 +322,23 @@ impl Engine {
         Ok(json!({"version": r.app}))
     }
 
+    /// Erzeugt Config-Datei und Einladungscode. Beide gehören zusammen, ein neuer Code braucht auch eine neue Datei.
+    fn preset(&self, key: &SigningKey) -> Result<Value> {
+        let to = self.conf()?.to;
+        if to.is_empty() {
+            bail!("Trage zuerst ein, wo das Modpack liegt");
+        }
+        let (text, code) = vorgabe::create(&Engine::invite(&to, &self.admin_keys(key)?.into_iter().collect()))?;
+        write_atomic(&self.admin_dir().join("einladung.txt"), sign::hide(key, &code)?.as_bytes())?;
+        write_atomic(&self.admin_dir().join(vorgabe::FILE), text.as_bytes())?;
+        Ok(json!({}))
+    }
+
+    /// Adresse des Minecraft-Servers. Bei Releases steht sie im Modpack.
+    fn game_address(&self) -> Result<String> {
+        Ok(Some(self.rules()?.server.address).filter(|a| !a.is_empty()).or_else(|| Some(self.pack()?.game.address)).unwrap_or_default())
+    }
+
     fn log_admin(&self, title: &str, lines: Vec<String>) {
         let _ = history::add(&self.dirs, "Admin", title, lines, false);
     }
@@ -342,9 +364,15 @@ impl Engine {
         let mut keys: BTreeSet<String> = r.admins.iter().cloned().collect();
         keys.insert(public.clone());
         let invite = (!c.to.is_empty()).then(|| Engine::invite(&c.to, &keys));
-        let server = (!c.to.is_empty()).then(|| format!("psychose update --side server --dir /pfad/zum/server --from {} --key {}", c.to, keys.iter().cloned().collect::<Vec<_>>().join(",")));
+        let file = self.admin_dir().join(vorgabe::FILE);
+        let preset = self.secret("einladung.txt")?.filter(|code| {
+            let q = fs::read_to_string(&file).ok().and_then(|t| vorgabe::open(&t, code).ok());
+            invite.is_some() && q.is_some_and(|q| Engine::invite(&q.from, &q.keys.into_iter().collect()) == invite.clone().unwrap_or_default())
+        }).map(|code| json!({"code": code, "file": file}));
+        let release = matches!(c.to.parse(), Ok(Location::Releases { .. }));
+        let server = (!c.to.is_empty()).then(|| format!("./psychose update --side server --dir /pfad/zum/server --einladung '{}'", invite.as_deref().unwrap_or_default()));
         Ok(json!({"public": public, "source": c.source, "to": c.to, "folder": c.folder, "token": self.token()?.is_some(), "discord": self.secret("discord.txt")?.is_some(), "sources": list,
-            "minecraft": r.minecraft, "neoforge": r.neoforge, "reports": r.reports, "game": r.server, "include": r.include, "exclude": r.exclude, "invite": invite, "server": server,
+            "minecraft": r.minecraft, "neoforge": r.neoforge, "reports": r.reports, "game": r.server, "include": r.include, "exclude": r.exclude, "invite": invite, "server": server, "release": release, "preset": preset, "address": self.game_address()?, "unknown": self.pack().map(|p| p.mods.into_iter().filter(|m| !m.known).map(|m| m.name).collect::<Vec<_>>()),
             "key_file": self.key_file(), "rules_file": self.admin_dir().join("pack-regeln.toml")}))
     }
 
@@ -374,6 +402,8 @@ impl Engine {
         }
         if let Some(t) = a.to {
             let t = t.trim().trim_end_matches('/').to_string();
+            // „besitzer/repo“ allein meint das Repo mit den Modpack-Releases
+            let t = if t.contains(':') || t.is_empty() { t } else { format!("release:{t}") };
             t.parse::<Location>()?;
             if t != c.to {
                 // Ein Zugang gilt nur für den Ort, für den er eingegeben wurde
@@ -417,6 +447,11 @@ impl Engine {
             }
         }
         self.admin().seen = None;
+        // Bei Releases gibt es kein Veröffentlichen in der App, der Admin spielt trotzdem mit und braucht die Serveradresse
+        if matches!(c.to.parse(), Ok(Location::Releases { .. })) && self.quelle().is_none() {
+            self.connect(&Quelle { from: c.to, keys: self.admin_keys(key)?, paused: false })?;
+            self.refresh();
+        }
         Ok(Value::Null)
     }
 

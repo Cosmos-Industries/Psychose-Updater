@@ -6,7 +6,7 @@ Die App für die Spieler. **Alpha:** Unter Linux durchgespielt, unter Windows no
 | `….AppImage` | Linux, vorher ausführbar machen. Erneuert sich selbst |
 | `….deb` | Debian und Ubuntu. Erneuert sich **nicht** selbst |
 
-1. App öffnen und die Einladung vom Admin einfügen.
+1. App öffnen und die Einladung vom Admin einfügen. Der kurze Code funktioniert erst, wenn die Config-Datei des Admins eingebaut ist, bis dahin die lange Einladung nehmen.
 2. Bei mehreren Launchern einen auswählen.
 3. Spielen. Updates kommen von selbst.
 

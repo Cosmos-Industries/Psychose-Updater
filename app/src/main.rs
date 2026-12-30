@@ -2,7 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use anyhow::{Context, bail};
-use psychose::{engine::{Engine, Event}, history, launchers::Dirs, problem, setup::Quelle};
+use psychose::{engine::{Engine, Event}, history, launchers::Dirs, problem};
 use serde_json::{Value, json};
 use std::{path::{Path, PathBuf}, sync::Arc, time::Duration};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent, menu::{MenuBuilder, MenuItemBuilder}, tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}};
@@ -149,11 +149,6 @@ fn cli_path() -> PathBuf {
 
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let h = app.handle().clone();
-    let baked = Quelle {
-        from: option_env!("PSYCHOSE_DEFAULT_FROM").unwrap_or("").into(),
-        keys: option_env!("PSYCHOSE_DEFAULT_KEYS").unwrap_or("").split(',').filter(|k| !k.is_empty()).map(String::from).collect(),
-        paused: false,
-    };
     let emit = move |e: Event| {
         if let Event::Notice { title, text } = &e
             && !h.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(false))
@@ -164,7 +159,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     };
     let dirs = Dirs::system()?;
     problem::catch_panics(&dirs, "Psychose Updater");
-    let mut engine = Engine::new(dirs, cli_path(), baked, Box::new(emit));
+    let mut engine = Engine::new(dirs, cli_path(), psychose::vorgabe::text(), Box::new(emit));
     (engine.version, engine.package) = (env!("CARGO_PKG_VERSION").into(), package().map(String::from));
     let engine = Arc::new(engine);
     app.manage(engine.clone());
