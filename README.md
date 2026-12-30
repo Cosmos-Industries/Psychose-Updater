@@ -5,6 +5,8 @@ Er richtet das Modpack im vorhandenen Launcher ein, hält es bei jedem Spielstar
 
 **Stand:** Unter Linux durchgespielt. Die App unter Windows, echte Launcher, echtes GitHub und ein echter Tunnel sind noch nicht ausprobiert. Fertige Pakete gibt es als Alpha unter [Releases](https://github.com/Cosmos-Industries/Psychose-Updater/releases).
 
+Webseite mit Downloads und Doku: https://cosmos-industries.github.io/Psychose-Updater/
+
 ## Für Spieler
 
 1. App öffnen und die Einladung vom Admin einfügen.
@@ -24,6 +26,7 @@ Modpack als `.mrpack` exportieren und auf GitHub als Release hochladen, mehr bra
 - `core/`: der Kern, auch als Befehl `psychose` für Server und Admin
 - `core/helfer/`: die Starthilfe, die den Updater vor dem Spiel startet. Nach Änderungen `core/helfer/bauen.sh` ausführen
 - `app/`: die App mit Oberfläche (Tauri 2)
+- `seite/`: die Webseite. `python3 seite/bauen.py _site` baut sie, GitHub stellt sie nach jedem Merge online
 - `ui/`: die Oberfläche. `ui/index.html` lässt sich direkt im Browser öffnen und zeigt dann Beispieldaten
 
 ## App bauen

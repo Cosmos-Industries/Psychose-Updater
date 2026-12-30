@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>{{titel}}</title>
+<meta name="description" content="{{text}}">
+<meta property="og:title" content="{{titel}}">
+<meta property="og:description" content="{{text}}">
+<meta property="og:image" content="https://cosmos-industries.github.io/Psychose-Updater/bilder/bereit-dark.webp">
+<meta name="theme-color" content="#1f5b57">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#inhalt">Zum Inhalt</a>
+<header>
+  <div class="wrap">
+    <a class="brand" href="./"><img src="icon.png" width="32" height="32" alt=""><span>Psychose Updater</span></a>
+    <nav aria-label="Hauptmenü"><a href="./#download">Download</a><a href="doku.html"{{an-doku}}>Doku</a><a href="versionen.html"{{an-versionen}}>Versionen</a></nav>
+  </div>
+</header>
+<main id="inhalt">
+{{inhalt}}
+</main>
+<footer><div class="wrap"><p>Von uns für unseren Server gebaut. Das hier ist kein offizielles Minecraft-Produkt und hat nichts mit Mojang oder Microsoft zu tun.</p><p><a href="doku.html">Für Spieler</a><a href="doku-server.html">Für den Server</a><a href="https://github.com/{{repo}}">Quelltext</a></p></div></footer>
+<script src="seite.js" data-repo="{{repo}}"></script>
+</body>
+</html>
