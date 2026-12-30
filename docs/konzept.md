@@ -1,6 +1,6 @@
 # Konzept: Psychose Updater
 
-Stand: Die App (`app/` und `ui/`) ist mit dem Kern (`core/`) verbunden. Unter Linux ist sie mit einem eigenen Pack-Server durchgespielt. Windows und echte Launcher fehlen noch.
+Stand: Die App (`app/` und `ui/`) ist mit dem Kern (`core/`) verbunden. Unter Linux ist sie mit einem eigenen Pack-Server durchgespielt, die Tests des Kerns laufen auch unter Windows. Noch nicht ausprobiert: die App unter Windows, echte Launcher, das Veröffentlichen auf GitHub und der Status eines echten Minecraft-Servers.
 
 ## Ziel
 
@@ -28,7 +28,7 @@ packwiz liefert das Format, die App liest es selbst. Deshalb braucht es weder Pr
 ### Automatische Updates
 
 - Die App startet auf Wunsch mit dem Computer und prüft regelmäßig. Ist sie aus, wird beim Öffnen oder beim Spielstart aktualisiert.
-- Läuft Minecraft, wird nur geladen. Installiert wird erst nach dem Spielende.
+- Läuft Minecraft, wartet das Update bis nach dem Spielende. Vorher wird nichts geladen und nichts geändert.
 - **Passt es zum Server?** Weicht eine Mod ab, die auch der Server braucht, kommt vor dem Spiel ein Hinweis mit den Namen. Das Spiel startet trotzdem.
 - **Alles ist nachlesbar.** Eine Statuszeile zeigt immer, was gerade passiert, wann zuletzt geprüft wurde und wann wieder. Der „Verlauf“ listet jede Änderung an Dateien und Launchern.
 - Es wird nichts gefragt. Nur bei einem Problem, das der Spieler lösen muss (zum Beispiel kein Speicherplatz), sagt die Benachrichtigung, was zu tun ist. Die alte Version bleibt dann spielbar.
@@ -114,8 +114,8 @@ Helligkeit (System, Hell, Dunkel) und Farbthema sind getrennt wählbar: Kupfer, 
 
 - In der normalen Oberfläche gibt es keinen Hinweis auf die Admin-Ansicht. Fünf Klicks auf die Versionszeile in den Einstellungen oder Strg+Umschalt+A öffnen die Code-Abfrage.
 - **Der Code allein reicht nicht zum Veröffentlichen.** Er entsperrt nur den Admin-Schlüssel, der verschlüsselt auf dem Gerät des Admins liegt. Wer den Code errät, aber keinen Schlüssel hat, kann nichts verteilen.
-- Kein Code und kein Schlüssel steht im Programm. Der Code 1234 gilt nur im Prototyp.
-- Nach drei falschen Versuchen folgt eine Wartezeit. Schlüssel einzelner Admins lassen sich sperren.
+- Kein Code und kein Schlüssel steht im Programm. Der Code 1234 gilt nur in der Vorschau im Browser.
+- Nach drei falschen Versuchen folgt eine Wartezeit. Welche Schlüssel gelten, steht in der Einladung. Aus der Ferne sperren lässt sich ein Schlüssel nicht: Wird einer gestohlen, brauchen alle Spieler und der Server eine neue Einladung.
 
 ### Ablauf
 
@@ -124,7 +124,7 @@ Helligkeit (System, Hell, Dunkel) und Farbthema sind getrennt wählbar: Kupfer, 
 3. Jede Mod wird über ihre Prüfsumme bei Modrinth gesucht. Treffer werden nur verlinkt.
 4. Der Changelog wird aus dem Vergleich vorbereitet, der Admin ergänzt Text.
 5. Veröffentlichen lädt Modliste, Configs und eigene Dateien hoch und signiert den Stand.
-6. Der Server holt sich beim nächsten Neustart seine Mods. Vorher wird ein Backup gemacht.
+6. Der Server holt sich beim nächsten Neustart seine Mods. Ersetzte Mods und Configs hebt der Updater für ein Zurückrollen auf. Die Welt sichert er nicht.
 
 Die Spieler laden vom veröffentlichten Stand, nicht direkt vom PC des Admins. Der darf also aus sein.
 
