@@ -1,11 +1,14 @@
 //! Kleiner Webserver für den eigenen Speicherort: liefert das Pack aus und nimmt Veröffentlichungen an.
 //! Gedacht hinter einem Reverse Proxy (Caddy, nginx), der https übernimmt.
-use crate::{location::decode, sign, util::*};
+use crate::{location::decode, report::MAX as MAX_REPORT, sign, util::*};
 use anyhow::{Context, Result, anyhow, bail};
-use std::{fs, io::Read, net::SocketAddr, path::PathBuf, sync::{Arc, Mutex}};
+use std::{fs, io::Read, net::SocketAddr, path::PathBuf, sync::{Arc, Mutex}, time::{Duration, Instant, UNIX_EPOCH}};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 const MAX: u64 = 512 << 20;
+/// Fehlerberichte darf jeder Spieler schicken, deshalb sind Größe, Zahl und Tempo begrenzt.
+const REPORTS: usize = 200;
+const PER_HOUR: usize = 40;
 
 pub struct Host {
     server: Arc<Server>,
@@ -13,6 +16,7 @@ pub struct Host {
     token: String,
     keys: Vec<String>,
     write: Mutex<()>,
+    recent: Mutex<Vec<Instant>>,
 }
 
 impl Host {
@@ -25,7 +29,7 @@ impl Host {
         }
         fs::create_dir_all(&dir)?;
         let server = Server::http(listen).map_err(|e| anyhow!("{listen} öffnen: {e}"))?;
-        Ok(Host { server: Arc::new(server), dir, token, keys, write: Mutex::new(()) })
+        Ok(Host { server: Arc::new(server), dir, token, keys, write: Mutex::new(()), recent: Mutex::default() })
     }
 
     pub fn addr(&self) -> Option<SocketAddr> {
@@ -46,6 +50,11 @@ impl Host {
 
     fn handle(&self, mut rq: Request) {
         let path = rq.url().split('?').next().unwrap_or("").trim_start_matches('/').to_string();
+        if let Some(id) = path.strip_prefix("berichte").filter(|r| r.is_empty() || r.starts_with('/')) {
+            let (code, text) = self.reports(&mut rq, id.trim_start_matches('/')).unwrap_or_else(|e| (500, format!("{e:#}")));
+            let _ = rq.respond(Response::from_string(text).with_status_code(code));
+            return;
+        }
         let allowed = |p: &str| p == "latest.json" || p.starts_with("versions/") || p.starts_with("files/");
         let path = decode(&path).ok().filter(|p| allowed(p));
         let res = match (rq.method().clone(), path) {
@@ -70,6 +79,58 @@ impl Host {
             _ => (404, "Nicht gefunden".into()),
         };
         let _ = rq.respond(Response::from_string(res.1).with_status_code(res.0));
+    }
+
+    /// Annehmen darf jeder, lesen und löschen nur der Admin.
+    fn reports(&self, rq: &mut Request, id: &str) -> Result<(u16, String)> {
+        let dir = self.dir.join("berichte");
+        if *rq.method() == Method::Post && id.is_empty() {
+            let mut data = Vec::new();
+            rq.as_reader().take(MAX_REPORT as u64 + 1).read_to_end(&mut data)?;
+            if data.len() > MAX_REPORT || std::str::from_utf8(&data).is_err() {
+                return Ok((413, "Bericht ist zu groß oder kein Text".into()));
+            }
+            let _one = self.write.lock().unwrap_or_else(|e| e.into_inner());
+            let file = dir.join(format!("{}.txt", &sha256(&data)[..16]));
+            if !file.exists() {
+                let mut r = self.recent.lock().unwrap_or_else(|e| e.into_inner());
+                r.retain(|t| t.elapsed() < Duration::from_secs(3600));
+                if r.len() >= PER_HOUR || fs::read_dir(&dir).map_or(0, |d| d.count()) >= REPORTS {
+                    return Ok((429, "Zu viele Berichte".into()));
+                }
+                r.push(Instant::now());
+                write_atomic(&file, &data)?;
+                println!("Neuer Fehlerbericht: {}", file.display());
+            }
+            return Ok((201, String::new()));
+        }
+        if !self.authorized(rq) {
+            return Ok((401, "Kein Zugang".into()));
+        }
+        if id.is_empty() {
+            let mut list: Vec<(u64, serde_json::Value)> = Vec::new();
+            for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let time = e.metadata()?.modified()?.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                let text = fs::read_to_string(e.path()).unwrap_or_default();
+                let get = |k: &str| text.lines().take(12).find_map(|l| l.strip_prefix(k)).unwrap_or("").to_string();
+                list.push((time, serde_json::json!({"id": e.path().file_stem().unwrap_or_default().to_string_lossy(), "time": time, "title": text.lines().next(), "from": get("Von: "), "cause": get("Ursache: ")})));
+            }
+            list.sort_by_key(|x| std::cmp::Reverse(x.0));
+            return Ok((200, serde_json::to_string(&list.into_iter().map(|x| x.1).collect::<Vec<_>>())?));
+        }
+        if !id.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Ok((404, "Nicht gefunden".into()));
+        }
+        let file = dir.join(format!("{id}.txt"));
+        match rq.method() {
+            _ if !file.is_file() => Ok((404, "Nicht gefunden".into())),
+            Method::Get => Ok((200, fs::read_to_string(file)?)),
+            Method::Delete => {
+                fs::remove_file(file)?;
+                Ok((200, String::new()))
+            }
+            _ => Ok((405, "Geht nicht".into())),
+        }
     }
 
     fn authorized(&self, rq: &Request) -> bool {

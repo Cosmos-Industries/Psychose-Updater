@@ -1,5 +1,5 @@
 //! Admin-Bereich der App: Schlüssel entsperren, Instanz vergleichen, veröffentlichen.
-use crate::{engine::{Engine, parse_invite}, history, launchers::*, location::Location, pack::Change, publish::*, sign, step::Step, update::read_json, util::*};
+use crate::{engine::{Engine, parse_invite}, history, http, launchers::*, location::Location, pack::Change, publish::*, sign, step::Step, update::read_json, util::*};
 use anyhow::{Context, Result, bail};
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -122,11 +122,14 @@ impl Engine {
         self.admin().key.clone().context("Der Admin-Bereich ist gesperrt")
     }
 
-    fn token(&self) -> Result<Option<String>> {
-        match fs::read_to_string(self.admin_dir().join("zugang.txt")) {
+    fn secret(&self, file: &str) -> Result<Option<String>> {
+        match fs::read_to_string(self.admin_dir().join(file)) {
             Ok(t) => sign::reveal(&self.key()?, &t).map(Some),
             Err(_) => Ok(None),
         }
+    }
+    fn token(&self) -> Result<Option<String>> {
+        self.secret("zugang.txt")
     }
 
     fn unlock(&self, code: &str) -> Result<Value> {
@@ -205,8 +208,38 @@ impl Engine {
                 self.add_mods(&args::<A>(v)?.files, &to)
             }
             "publish" => self.publish(&key, v),
+            "reports" => {
+                let Some((base, auth)) = self.report_box()? else { return Ok(json!({"off": true})) };
+                let (code, body) = http::send(http::Method::Get, &format!("{base}/berichte"), &[("authorization", &auth)], &[])?;
+                match code {
+                    200 => Ok(json!({"list": serde_json::from_slice::<Value>(&body)?})),
+                    401 => bail!("Der Server lehnt den Zugang ab"),
+                    _ => Ok(json!({"off": true})),
+                }
+            }
+            "report" | "report_done" => {
+                let id = v["id"].as_str().filter(|i| !i.is_empty() && i.chars().all(|c| c.is_ascii_hexdigit())).context("Ungültiger Bericht")?;
+                let (base, auth) = self.report_box()?.context("Kein Server für Berichte")?;
+                let m = if name == "report" { http::Method::Get } else { http::Method::Delete };
+                let (code, body) = http::send(m, &format!("{base}/berichte/{id}"), &[("authorization", &auth)], &[])?;
+                if code != 200 {
+                    bail!("Der Server antwortet mit Fehler {code}: {}", http::short(&body));
+                }
+                Ok(json!({"text": String::from_utf8_lossy(&body)}))
+            }
             _ => bail!("Unbekannter Befehl admin_{name}"),
         }
+    }
+
+    /// Adresse und Zugang des Servers, der Berichte sammelt. Der Zugang geht nur an den Ort, für den er gespeichert wurde.
+    fn report_box(&self) -> Result<Option<(String, String)>> {
+        let (c, r) = (self.conf()?, self.rules()?);
+        let (base, file) = match c.to.parse() {
+            _ if !r.reports.is_empty() => (r.reports, "berichte.txt"),
+            Ok(Location::Web { base }) => (base, "zugang.txt"),
+            _ => return Ok(None),
+        };
+        Ok(self.secret(file)?.map(|t| (base, format!("Bearer {t}"))))
     }
 
     fn log_admin(&self, title: &str, lines: Vec<String>) {
@@ -236,7 +269,7 @@ impl Engine {
         let invite = (!c.to.is_empty()).then(|| Engine::invite(&c.to, &keys));
         let server = (!c.to.is_empty()).then(|| format!("psychose update --side server --dir /pfad/zum/server --from {} --key {}", c.to, keys.iter().cloned().collect::<Vec<_>>().join(",")));
         Ok(json!({"public": public, "source": c.source, "to": c.to, "folder": c.folder, "token": self.token()?.is_some(), "sources": list,
-            "minecraft": r.minecraft, "neoforge": r.neoforge, "include": r.include, "exclude": r.exclude, "invite": invite, "server": server,
+            "minecraft": r.minecraft, "neoforge": r.neoforge, "reports": r.reports, "include": r.include, "exclude": r.exclude, "invite": invite, "server": server,
             "key_file": self.key_file(), "rules_file": self.admin_dir().join("pack-regeln.toml")}))
     }
 
@@ -247,6 +280,8 @@ impl Engine {
             to: Option<String>,
             folder: Option<String>,
             token: Option<String>,
+            reports: Option<String>,
+            reports_token: Option<String>,
             minecraft: Option<String>,
             neoforge: Option<String>,
             include: Option<Vec<String>>,
@@ -270,14 +305,26 @@ impl Engine {
         if let Some(f) = a.folder {
             c.folder = (!f.is_empty()).then(|| PathBuf::from(f));
         }
+        if let Some(t) = a.reports {
+            let t = t.trim().trim_end_matches('/').to_string();
+            if !t.is_empty() {
+                http::check_url(&t)?;
+            }
+            if t != r.reports {
+                let _ = fs::remove_file(self.admin_dir().join("berichte.txt"));
+            }
+            r.reports = t;
+        }
         r.minecraft = a.minecraft.unwrap_or(r.minecraft);
         r.neoforge = a.neoforge.unwrap_or(r.neoforge);
         r.include = a.include.unwrap_or(r.include);
         r.exclude = a.exclude.unwrap_or(r.exclude);
         self.save_conf(&c)?;
         self.save_rules(&r)?;
-        if let Some(t) = a.token.filter(|t| !t.trim().is_empty()) {
-            write_atomic(&self.admin_dir().join("zugang.txt"), sign::hide(key, t.trim())?.as_bytes())?;
+        for (t, file) in [(a.token, "zugang.txt"), (a.reports_token, "berichte.txt")] {
+            if let Some(t) = t.filter(|t| !t.trim().is_empty()) {
+                write_atomic(&self.admin_dir().join(file), sign::hide(key, t.trim())?.as_bytes())?;
+            }
         }
         self.admin().seen = None;
         Ok(Value::Null)
@@ -311,7 +358,7 @@ impl Engine {
             "ignore" => self.edit_rule(&a.file, |r| (r.ignore, r.host, r.url) = (true, false, None)),
             "host" => self.edit_rule(&a.file, |r| (r.ignore, r.host, r.url) = (false, true, None)),
             "url" => {
-                crate::http::check_url(&a.url)?;
+                http::check_url(&a.url)?;
                 // Der Link gilt nur für genau diese Datei
                 let mut r = self.rules()?;
                 r.mods.insert(0, ModRule { pattern: a.file, url: Some(a.url), ..Default::default() });

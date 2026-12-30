@@ -23,6 +23,8 @@ import net.neoforged.neoforgespi.earlywindow.GraphicsBootstrapper;
 public final class Start implements GraphicsBootstrapper {
     /** Der Updater meldet damit, dass Minecraft noch einmal gestartet werden muss. */
     private static final int RESTART = 3;
+    /** Update nicht möglich, die letzte Zeile erklärt den Grund. Das Spiel startet trotzdem. */
+    private static final int FAILED = 4;
 
     private JFrame window;
     private boolean closed;
@@ -41,15 +43,18 @@ public final class Start implements GraphicsBootstrapper {
         } catch (Exception | LinkageError e) {
             System.out.println("[Psychose] Updater nicht gestartet: " + e);
         }
-        if (code == RESTART) {
+        if (code == RESTART || code == FAILED) {
             try {
                 if (!GraphicsEnvironment.isHeadless()) {
-                    JOptionPane.showMessageDialog(null, text, "Psychose", JOptionPane.INFORMATION_MESSAGE);
+                    JOptionPane.showMessageDialog(null, "<html><body style='width:340px'>" + text.replace("&", "&amp;").replace("<", "&lt;"), "Psychose",
+                            code == FAILED ? JOptionPane.WARNING_MESSAGE : JOptionPane.INFORMATION_MESSAGE);
                 }
             } catch (Exception | LinkageError e) {
                 System.out.println("[Psychose] " + text);
             }
-            System.exit(0);
+            if (code == RESTART) {
+                System.exit(0);
+            }
         }
     }
 

@@ -27,6 +27,9 @@ pub struct Rules {
     /// öffentliche Schlüssel weiterer Admins
     #[serde(default)]
     pub admins: Vec<String>,
+    /// Server mit `psychose serve`, der Fehlerberichte annimmt. Nur nötig, wenn das Pack selbst woanders liegt.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reports: String,
     #[serde(default, rename = "mod")]
     pub mods: Vec<ModRule>,
 }
@@ -351,7 +354,7 @@ pub fn plan(d: &Draft, target: &Target, key: &SigningKey) -> Result<Plan> {
     let previous = before.as_ref().map(|l| l.version.clone());
     let (mut files, mut index, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
     let versions: BTreeMap<String, String> = [("minecraft", &d.rules.minecraft), ("neoforge", &d.rules.neoforge)].into_iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
-    let mut meta = Meta { versions: versions.clone(), ..Default::default() };
+    let mut meta = Meta { versions: versions.clone(), reports: d.rules.reports.clone(), ..Default::default() };
 
     let mut jars = Vec::new();
     for e in fs::read_dir(d.source.join("mods")).with_context(|| format!("In {} gibt es keinen Ordner mods", d.source.display()))? {
@@ -492,6 +495,9 @@ fn diff(old: &Meta, new: &Meta) -> Vec<Change> {
     let (a, b) = (of(old), of(new));
     let mut out = Vec::new();
     let mut add = |kind, text| out.push(Change { kind, text });
+    if old.reports != new.reports && !(old.changelog.is_empty() && new.reports.is_empty()) {
+        add(Kind::Change, if new.reports.is_empty() { "Fehlerberichte abgeschaltet".into() } else { format!("Fehlerberichte gehen an {}", new.reports) });
+    }
     for (k, name) in [("minecraft", "Minecraft"), ("neoforge", "NeoForge")] {
         if let (Some(o), Some(n)) = (old.versions.get(k), new.versions.get(k))
             && o != n

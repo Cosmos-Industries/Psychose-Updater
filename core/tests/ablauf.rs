@@ -985,3 +985,92 @@ fn neustart_nur_wenn_noetig() {
     let r = w.update().unwrap();
     assert!(r.current && !w.updater().needs_restart(&r, "20.0"));
 }
+
+/// Minecraft stürzt ab: Ursache finden, Bericht zeigen, senden, beim Admin lesen und abhaken.
+#[test]
+fn absturz_und_bericht() {
+    let w = World::new("server");
+    w.publish("1");
+    let d = w.dirs();
+    put(&d.data.join("ModrinthApp/app.db"), "");
+    let inst = d.data.join("ModrinthApp/profiles/Psychose");
+    let (a, ev) = app(&w, &d);
+    a.call("source", einladung(&w)).unwrap();
+    a.call("setup", json!({"ids": [launcher(&a, "modrinth")["id"]]})).unwrap();
+    let id = a.call("state", json!({})).unwrap()["pending"][0]["id"].clone();
+    put(&inst.join("psychose-updater.json"), &json!({"id": id}).to_string());
+    a.tick();
+    a.tick(); // merkt sich den Stand vor dem Spielen
+    assert_eq!(a.call("state", json!({})).unwrap()["problems"], json!([]));
+
+    // Der Spieler hat eine eigene Mod, die abstürzt. Eine Datei des Packs fehlt außerdem.
+    fs::write(inst.join("mods/meine.jar"), w.mod_jar("", "", "meine", "1")).unwrap();
+    fs::remove_file(inst.join("mods/create-1.jar")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let user = d.home.join("geheim");
+    put(&inst.join("crash-reports/crash-1.txt"), &format!("---- Minecraft Crash Report ----\nDescription: Rendering\n{}\n--accessToken abcdef\n\tat TRANSFORMER/meine@1/x.Y.z(Y.java:2)\n", user.display()));
+    a.tick();
+    let p = a.call("state", json!({})).unwrap()["problems"][0].clone();
+    assert!(p["source"] == "minecraft" && p["fix"] == json!({"do": "disable", "path": "mods/meine.jar"}), "{p}");
+    assert!(inst.join("mods/create-1.jar").exists() && p["help"].as_str().unwrap().contains("1 beschädigte"));
+    assert!(ev.lock().unwrap().iter().any(|e| matches!(e, Event::Notice { title, .. } if title == "Minecraft ist abgestürzt")));
+
+    let t = a.call("report", json!({"id": p["id"], "name": "Mia", "note": "beim Fliegen"})).unwrap()["text"].as_str().unwrap().to_string();
+    for x in ["Von: Mia", "beim Fliegen", "Eigene Mods: meine.jar", "Version des Packs: 1", "TRANSFORMER/meine"] {
+        assert!(t.contains(x), "{x} fehlt: {t}");
+    }
+    assert!(!t.contains("abcdef") && !t.contains(d.home.to_str().unwrap()), "{t}");
+    assert_eq!(a.call("report", json!({"id": p["id"], "text": t})).unwrap()["sent"], true);
+    assert_eq!(a.call("state", json!({})).unwrap()["problems"][0]["sent"], true);
+
+    // Öffentlich ist davon nichts
+    let base = w.quelle().from;
+    let get = |u: String, auth: &str| psychose::http::send(psychose::http::Method::Get, &u, &[("authorization", auth)], &[]).unwrap().0;
+    let file = fs::read_dir(w.root().join("berichte")).unwrap().next().unwrap().unwrap().file_name().into_string().unwrap();
+    assert_eq!(get(format!("{base}/berichte"), "Bearer falsch"), 401);
+    assert_eq!(get(format!("{base}/berichte/{}", file.trim_end_matches(".txt")), ""), 401);
+    assert_ne!(get(format!("{base}/berichte/../latest.json"), &format!("Bearer {TOKEN}")), 500);
+    a.call("admin_create", json!({"code": "lang genug"})).unwrap();
+    a.call("admin_config", json!({"to": base, "token": TOKEN})).unwrap();
+    let l = a.call("admin_reports", json!({})).unwrap()["list"][0].clone();
+    assert_eq!((&l["title"], &l["from"]), (&json!("Minecraft ist abgestürzt"), &json!("Mia")));
+    assert!(a.call("admin_report", json!({"id": l["id"]})).unwrap()["text"].as_str().unwrap().contains("beim Fliegen"));
+    a.call("admin_report_done", json!({"id": l["id"]})).unwrap();
+    assert_eq!(a.call("admin_reports", json!({})).unwrap()["list"], json!([]));
+
+    a.call("problem_fix", json!({"id": p["id"]})).unwrap();
+    assert!(inst.join("mods/meine.jar.disabled").exists() && a.call("state", json!({})).unwrap()["problems"] == json!([]));
+}
+
+/// Ohne Server gibt es den Bericht als Datei. Fehler verschwinden, sobald es wieder klappt.
+#[test]
+fn fehler_erklaeren_und_vergessen() {
+    let w = World::new("ordner");
+    w.publish("1");
+    let d = w.dirs();
+    prism(&d);
+    let (a, _) = app(&w, &d);
+    a.call("source", einladung(&w)).unwrap();
+    a.call("setup", json!({"ids": [launcher(&a, "prism")["id"]]})).unwrap();
+    let dir = PathBuf::from(launcher(&a, "prism")["dir"].as_str().unwrap());
+    // Ein Ordner blockiert den Namen der neuen Mod
+    w.jar("neu-1.jar", "Neu", "neu");
+    w.publish("2");
+    fs::create_dir_all(dir.join("mods/neu-1.jar")).unwrap();
+    a.refresh();
+    let p = a.call("state", json!({})).unwrap()["problems"].clone();
+    assert!(p.as_array().unwrap().len() == 1 && p[0]["detail"].as_str().unwrap().contains("keine normale Datei"), "{p}");
+    a.refresh(); // dasselbe Problem nicht doppelt
+    let h = a.call("history", json!({})).unwrap();
+    assert_eq!(h.as_array().unwrap().iter().filter(|e| e["error"] == true).count(), 1);
+    fs::remove_dir(dir.join("mods/neu-1.jar")).unwrap();
+    a.refresh();
+    assert_eq!((a.call("state", json!({})).unwrap()["problems"].clone(), launcher(&a, "prism")["version"].clone()), (json!([]), json!("2")));
+
+    a.call("ui_error", json!({"text": "x is undefined"})).unwrap();
+    let p = a.call("state", json!({})).unwrap()["problems"][0].clone();
+    fs::rename(w.root(), w.root().with_extension("weg")).unwrap();
+    fs::write(w.root(), "").unwrap(); // der Server kann nichts speichern
+    let r = a.call("report", json!({"id": p["id"], "text": "Bericht"})).unwrap();
+    assert!(r["sent"] == false && text(Path::new(r["file"].as_str().unwrap())) == "Bericht", "{r}");
+}

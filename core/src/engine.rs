@@ -1,9 +1,9 @@
 //! Steuerung der App: ein Befehl mit JSON rein, JSON raus. Läuft ohne Fenster und ist deshalb vollständig testbar.
-use crate::{admin::Admin, history, launchers::*, location::Location, pack::{Entry, Latest, Release, Side}, play, setup::*, step::Step, transfer::What, update::{Report, game_running, mod_field, read_json}, util::*};
+use crate::{admin::Admin, history, http, launchers::*, location::Location, pack::{Entry, Latest, Release, Side}, play, problem::{self, Fix, Problem, Source}, report, setup::*, step::Step, transfer::What, update::{Report, game_running, mod_field, read_json}, util::*};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::{BTreeMap, BTreeSet}, fs, path::{Path, PathBuf}, sync::{Mutex, MutexGuard}, time::Duration};
+use std::{collections::{BTreeMap, BTreeSet}, fs, path::{Path, PathBuf}, sync::{Mutex, MutexGuard, TryLockError}, time::Duration};
 
 /// Abstand der automatischen Prüfungen in Sekunden
 const EVERY: u64 = 30 * 60;
@@ -47,6 +47,8 @@ pub struct PackInfo {
     pub versions: BTreeMap<String, String>,
     pub changelog: Vec<Entry>,
     pub mods: Vec<PackMod>,
+    #[serde(default)]
+    pub reports: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -67,7 +69,7 @@ impl PackInfo {
             let default = i.managed.as_ref()?.option.as_ref().is_none_or(|o| o.default);
             Some(PackMod { name: m.name.clone(), version: m.version.clone(), category: m.category.clone(), side: m.side, optional: m.optional, default, path: i.path.clone() })
         });
-        PackInfo { from: from.into(), version: r.latest.version.clone(), sequence: r.latest.sequence, versions: r.versions.clone(), changelog: r.meta.changelog.clone(), mods: mods.collect() }
+        PackInfo { from: from.into(), version: r.latest.version.clone(), sequence: r.latest.sequence, versions: r.versions.clone(), changelog: r.meta.changelog.clone(), mods: mods.collect(), reports: r.meta.reports.clone() }
     }
 }
 
@@ -110,6 +112,17 @@ pub struct Engine {
 
 fn args<T: serde::de::DeserializeOwned>(v: Value) -> Result<T> {
     serde_json::from_value(v).context("Ungültige Eingabe")
+}
+
+#[derive(Deserialize)]
+struct ReportArgs {
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    note: String,
+    /// fertiger Text zum Senden, ohne ihn kommt nur die Vorschau
+    text: Option<String>,
 }
 
 /// `adresse#schlüssel`, alles, was ein Spieler zum Einrichten braucht
@@ -166,10 +179,23 @@ impl Engine {
 
     /// Führt eine Aufgabe aus und zeigt jeden Schritt an. Es läuft immer nur eine.
     pub(crate) fn job<T>(&self, title: &str, f: impl FnOnce(&(dyn Fn(Step) + Sync)) -> Result<T>) -> Result<T> {
-        let Ok(_one) = self.work.try_lock() else { bail!("Es läuft gerade noch etwas anderes. Bitte kurz warten.") };
+        let _one = match self.work.try_lock() {
+            Ok(g) => g,
+            Err(TryLockError::Poisoned(p)) => p.into_inner(), // nach einem Absturz weiterarbeiten
+            Err(_) => bail!("Es läuft gerade noch etwas anderes. Bitte kurz warten."),
+        };
+        /// Räumt die Anzeige auch dann auf, wenn die Aufgabe abstürzt
+        struct Clear<'a>(&'a Engine);
+        impl Drop for Clear<'_> {
+            fn drop(&mut self) {
+                self.0.live().job = None;
+                self.0.changed();
+            }
+        }
+        let _clear = Clear(self);
         self.live().job = Some(Job { title: title.into(), step: title.into(), done: 0, total: 0, steps: vec![] });
         self.changed();
-        let res = f(&|s: Step| {
+        f(&|s: Step| {
             let text = s.to_string();
             if let Some(j) = &mut self.live().job {
                 (j.step, j.done, j.total) = (text.clone(), s.done, s.total);
@@ -178,10 +204,7 @@ impl Engine {
                 }
             }
             (self.emit)(Event::Step { text, done: s.done, total: s.total });
-        });
-        self.live().job = None;
-        self.changed();
-        res
+        })
     }
 
     fn log(&self, launcher: &str, title: &str, lines: Vec<String>, error: bool) {
@@ -275,6 +298,19 @@ impl Engine {
                 let to = self.first()?.dir;
                 self.add_mods(&args::<A>(v)?.files, &to)
             }
+            "problem_fix" => self.problem_fix(&args::<Id>(v)?.id),
+            "problem_dismiss" => {
+                let id = args::<Id>(v)?.id;
+                problem::edit(&self.dirs, |l| l.retain(|p| p.id != id));
+                Ok(Value::Null)
+            }
+            "report" => return self.report(args(v)?),
+            "ui_error" => {
+                // Fehler in der Oberfläche landen wie Abstürze in der Liste
+                let text: String = v["text"].as_str().unwrap_or("").chars().take(4000).collect();
+                let p = Problem { source: Source::App, title: "Fehler in der Anzeige".into(), cause: "Das ist ein Fehler im Updater, nicht bei dir.".into(), help: "Updates laufen weiter. Schick bitte einen Bericht.".into(), detail: text, time: history::now(), ..Default::default() };
+                problem::add(&self.dirs, p).map(|_| Value::Null)
+            }
             n if n.starts_with("admin_") => self.admin_call(&n[6..], v),
             _ => bail!("Unbekannter Befehl {name}"),
         };
@@ -323,7 +359,7 @@ impl Engine {
         Ok(json!({
             "app": env!("CARGO_PKG_VERSION"), "source": quelle.map(|q| q.from), "launchers": list, "pending": pending, "pack": pack,
             "settings": {"background": s.background, "notify": s.notify}, "job": live.job, "checked": live.checked, "next": live.next,
-            "offline": live.offline, "waiting": live.waiting, "data": self.dirs.app,
+            "problems": problem::list(&self.dirs), "offline": live.offline, "waiting": live.waiting, "data": self.dirs.app,
         }))
     }
 
@@ -370,6 +406,7 @@ impl Engine {
             return;
         }
         self.imports();
+        self.crashes();
         if history::now() >= self.live().next {
             self.refresh();
         }
@@ -403,7 +440,7 @@ impl Engine {
             });
             match res {
                 Ok(()) => {
-                    self.live().problems.remove(&dir);
+                    self.solved(&dir);
                     self.notify("Psychose ist fertig eingerichtet", format!("Du kannst jetzt in {name} spielen."));
                 }
                 Err(e) => {
@@ -414,12 +451,103 @@ impl Engine {
         }
     }
 
+    /// Geht das Internet, auch wenn der Speicherort nicht antwortet?
+    fn explain(&self, e: &anyhow::Error) -> Problem {
+        problem::explain(e, || http::exists(&self.modrinth).is_ok())
+    }
+
     fn problem(&self, dir: &Path, launcher: &str, e: &anyhow::Error) {
-        let text = format!("{e:#}");
-        if self.live().problems.insert(dir.into(), text.clone()).as_ref() != Some(&text) {
-            self.log(launcher, "Hat nicht geklappt", vec![text], true);
-        }
+        self.live().problems.insert(dir.into(), format!("{e:#}"));
+        let p = Problem { launcher: launcher.into(), dir: dir.into(), ..self.explain(e) };
+        self.found(p);
         self.changed();
+    }
+
+    /// Neues Problem merken, in den Verlauf schreiben und melden
+    fn found(&self, p: Problem) {
+        let (title, lines) = (p.title.clone(), [&p.cause, &p.help, &p.detail].into_iter().filter(|l| !l.is_empty()).cloned().collect());
+        let (launcher, text, quiet) = (p.launcher.clone(), format!("{} {}", p.cause, p.help), p.harmless && p.source == Source::Update);
+        if problem::add(&self.dirs, p).unwrap_or(true) {
+            self.log(&launcher, &title, lines, true);
+            if !quiet {
+                self.notify(title, text);
+            }
+        }
+    }
+
+    fn solved(&self, dir: &Path) {
+        self.live().problems.remove(dir);
+        problem::solved(&self.dirs, dir);
+    }
+
+    /// Ist Minecraft abgestürzt? Dann Ursache suchen und dabei gleich alle Dateien des Packs prüfen.
+    fn crashes(&self) {
+        for i in self.dirs.registry().map(|r| r.installs).unwrap_or_default() {
+            let Some((log, text)) = problem::crash(&i.dir) else { continue };
+            let res = self.job("Ursache des Absturzes wird gesucht", |say| {
+                say(Step::new(format!("Lese {}", log.file_name().unwrap_or_default().to_string_lossy())));
+                let q = Quelle::read(&i.dir)?;
+                let u = updater(&self.dirs, &i.dir, &q.keys);
+                let mut p = problem::explain_crash(&i, &u, log.clone(), &text);
+                // Beschädigte oder fehlende Dateien des Packs sind schnell ausgeschlossen
+                if !q.paused
+                    && let Ok(r) = q.from.parse().and_then(|l| u.update(&l, &BTreeMap::new(), true, say))
+                {
+                    let n = r.added.len() + r.replaced.len();
+                    if n > 0 {
+                        history::add_report(&self.dirs, i.launcher.name(), &r)?;
+                        p.help = format!("{n} beschädigte oder fehlende Dateien des Packs wurden ersetzt. Starte noch einmal. {}", p.help);
+                    }
+                }
+                Ok(p)
+            });
+            match res {
+                Ok(p) => self.found(p),
+                Err(e) => self.log(i.launcher.name(), "Absturz ließ sich nicht untersuchen", vec![format!("{e:#}")], true),
+            }
+        }
+    }
+
+    fn problem_fix(&self, id: &str) -> Result<Value> {
+        let p = problem::list(&self.dirs).into_iter().find(|p| p.id == id).context("Das hat sich schon erledigt")?;
+        match p.fix {
+            Some(Fix::Repair) => self.all("Dateien werden geprüft", true, &BTreeMap::new())?,
+            Some(Fix::Rollback) => self.rollback()?,
+            Some(Fix::Disable { path }) => {
+                let i = self.dirs.registry()?.installs.into_iter().find(|i| i.dir == p.dir).context("Launcher nicht gefunden")?;
+                self.toggle_in(&i, &path, false)?
+            }
+            None => bail!("Dafür gibt es keine automatische Lösung"),
+        };
+        problem::edit(&self.dirs, |l| l.retain(|p| p.id != id));
+        Ok(Value::Null)
+    }
+
+    /// Bericht zeigen oder senden. Gesendet wird genau der Text, den der Spieler gesehen hat.
+    fn report(&self, a: ReportArgs) -> Result<Value> {
+        let p = problem::list(&self.dirs).into_iter().find(|p| p.id == a.id).context("Das hat sich schon erledigt")?;
+        let Some(text) = a.text else {
+            return Ok(json!({"text": report::build(&self.dirs, &p, &a.name, &a.note)}));
+        };
+        let base = self.pack().map(|p| p.reports).filter(|r| !r.is_empty()).or_else(|| match self.quelle()?.from.parse() {
+            Ok(Location::Web { base }) => Some(base),
+            _ => None,
+        });
+        let sent = base.map(|b| report::send(&b, &text));
+        if let Some(Ok(true)) = sent {
+            problem::edit(&self.dirs, |l| l.iter_mut().filter(|p| p.id == a.id).for_each(|p| p.sent = true));
+            self.log(&p.launcher, "Fehlerbericht an den Admin gesendet", vec![p.title], false);
+            self.changed();
+            return Ok(json!({"sent": true}));
+        }
+        // Kein Server oder nicht erreichbar: als Datei zum selbst Verschicken
+        let file = self.dirs.app.join("berichte").join(format!("Psychose-Fehlerbericht-{}.txt", p.id));
+        write_atomic(&file, text.as_bytes())?;
+        let why = match sent {
+            Some(Err(e)) => format!("{e:#}"),
+            _ => "Für dieses Modpack nimmt kein Server Berichte an.".into(),
+        };
+        Ok(json!({"sent": false, "file": file, "why": why}))
     }
 
     /// Prüft auf Updates und installiert sie. Fehler landen in Anzeige und Verlauf.
@@ -435,7 +563,7 @@ impl Engine {
                 sources.insert(q.from.clone(), self.load(q));
             }
         }
-        let offline = sources.values().find_map(|r| r.as_ref().err()).map(|e| format!("{e:#}"));
+        let offline = sources.values().find_map(|r| r.as_ref().err()).map(|e| self.explain(e)).map(|p| format!("{} {}", p.cause, p.help));
         {
             let mut l = self.live();
             if offline.is_none() {
@@ -486,7 +614,7 @@ impl Engine {
                 });
                 match one {
                     Ok(r) => {
-                        self.live().problems.remove(&i.dir);
+                        self.solved(&i.dir);
                         done.push((i, r));
                     }
                     Err(e) => {
@@ -564,8 +692,11 @@ impl Engine {
                     }
                 });
                 if let Err(e) = res {
-                    self.log(l.kind.name(), "Einrichtung hat nicht geklappt", vec![format!("{e:#}")], true);
-                    failed.push(format!("{}: {e:#}", l.kind.name()));
+                    let p = Problem { title: format!("Einrichtung im {} hat nicht geklappt", l.kind.name()), launcher: l.kind.name().into(), dir: l.data.clone(), ..self.explain(&e) };
+                    failed.push(format!("{}: {} {}", l.kind.name(), p.cause, p.help));
+                    self.found(p);
+                } else {
+                    self.solved(&l.data);
                 }
             }
             Ok(())
@@ -604,7 +735,7 @@ impl Engine {
                 if real > 0 {
                     self.log(i.launcher.name(), title, lines, false);
                 }
-                self.live().problems.remove(&i.dir);
+                self.solved(&i.dir);
                 self.loader(i, &r, say)?;
             }
             Ok(fixed)
@@ -733,8 +864,11 @@ impl Engine {
     }
 
     fn own_toggle(&self, path: &str, on: bool) -> Result<Value> {
+        self.toggle_in(&self.first()?, path, on)
+    }
+
+    fn toggle_in(&self, i: &Install, path: &str, on: bool) -> Result<Value> {
         safe_rel(path)?;
-        let i = self.first()?;
         let ok = path.strip_prefix("mods/").is_some_and(|n| !n.contains('/'));
         if !ok || path == HELPER_FILE || updater(&self.dirs, &i.dir, &[]).owns(path) {
             bail!("Diese Mod gehört zum Pack");

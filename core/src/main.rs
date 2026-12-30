@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use psychose::{history, launchers::*, location::Location, pack::Side, publish::*, serve::Host, setup::*, sign, step::Step, transfer::What, update::{Report, Updater}};
+use psychose::{problem, publish, history, launchers::*, location::Location, pack::Side, publish::*, serve::Host, setup::*, sign, step::Step, transfer::What, update::{Report, Updater}};
 use std::{collections::BTreeMap, io::{IsTerminal, Write}, path::{Path, PathBuf}, sync::Mutex, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 /// Psychose Updater
@@ -249,6 +249,7 @@ fn finish(dirs: &Dirs, o: Outcome) -> Result<()> {
 
 fn run(cli: Cli) -> Result<()> {
     let dirs = &Dirs::system()?;
+    problem::catch_panics(dirs, "psychose");
     match cli.cmd {
         Cmd::Launchers => {
             let (found, reg) = (dirs.detect(), dirs.registry()?);
@@ -310,9 +311,19 @@ fn run(cli: Cli) -> Result<()> {
                 return Ok(());
             }
             let u = updater(dirs, &dir, &q.keys);
+            // Im startenden Spiel ist das alte Log schon weg, das erledigt dann die App
+            if in_game.is_none()
+                && let Some((log, text)) = problem::crash(&dir)
+                && let Some(i) = dirs.registry()?.installs.into_iter().find(|i| i.dir == dir)
+            {
+                let p = problem::explain_crash(&i, &u, log, &text);
+                println!("Beim letzten Mal: {}. {} {}", p.title, p.cause, p.help);
+                problem::add(dirs, p)?;
+            }
             let res = q.from.parse().and_then(|l| u.update(&l, &BTreeMap::new(), false, &show));
             match res {
                 Ok(r) => {
+                    problem::solved(dirs, &dir);
                     let hint = after(dirs, &dir, &r)?;
                     if let Some(neo) = in_game
                         && u.needs_restart(&r, &neo)
@@ -322,7 +333,17 @@ fn run(cli: Cli) -> Result<()> {
                         std::process::exit(3);
                     }
                 }
-                Err(e) if u.state()?.is_some() => println!("Kein Update möglich, es startet die installierte Version. Grund: {e:#}"),
+                Err(e) if u.state()?.is_some() => {
+                    let p = problem::explain(&e, || psychose::http::exists(publish::MODRINTH).is_ok());
+                    println!("Technische Meldung: {e:#}");
+                    println!("Kein Update möglich, es startet die installierte Version. {} {}", p.cause, p.help);
+                    let known = dirs.registry()?.installs.into_iter().find(|i| i.dir == dir);
+                    let harmless = p.harmless;
+                    let new = problem::add(dirs, problem::Problem { dir, launcher: known.map_or("Eigener Ordner", |i| i.launcher.name()).into(), ..p })?;
+                    if in_game.is_some() && !harmless && new {
+                        std::process::exit(4); // die Starthilfe zeigt die letzte Zeile, dann geht es weiter
+                    }
+                }
                 Err(e) => return Err(e),
             }
         }

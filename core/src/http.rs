@@ -95,14 +95,15 @@ pub enum Method {
     Post,
     Put,
     Patch,
+    Delete,
 }
 
 /// Anfrage mit Inhalt. Liefert Status und Antwort, damit der Aufrufer Fehler erklären kann.
 pub fn send(m: Method, url: &str, headers: Headers, body: &[u8]) -> Result<(u16, Vec<u8>)> {
     let a = agent(url)?;
     retry(url, || {
-        let mut r = if let Method::Get = m {
-            let mut rq = a.get(url);
+        let mut r = if let Method::Get | Method::Delete = m {
+            let mut rq = if let Method::Get = m { a.get(url) } else { a.delete(url) };
             for (k, v) in headers {
                 rq = rq.header(*k, *v);
             }
