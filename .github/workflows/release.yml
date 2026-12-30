@@ -72,4 +72,10 @@ jobs:
           v=${GITHUB_REF_NAME#*-v}; k=${GITHUB_REF_NAME%%-*}
           pre=(); [[ $v == *-* ]] && pre=(--prerelease)
           [ "$k" = client ] && titel="Client $v" || titel="Server $v"
-          gh release create "$GITHUB_REF_NAME" * --verify-tag --title "$titel" --notes-file "../docs/release-$k.md" "${pre[@]}"
+          # Wer das Release schon auf der GitHub-Seite angelegt hat, bekommt die Dateien dazu
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" * --clobber
+            gh release edit "$GITHUB_REF_NAME" --title "$titel" --notes-file "../docs/release-$k.md" "${pre[@]}"
+          else
+            gh release create "$GITHUB_REF_NAME" * --verify-tag --title "$titel" --notes-file "../docs/release-$k.md" "${pre[@]}"
+          fi

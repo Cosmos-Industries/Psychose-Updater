@@ -53,5 +53,5 @@ GitHub sucht zusätzlich in jedem Pull Request, dann läge das Geheimnis aber sc
 ## Neue Version herausgeben
 
 1. Nummer in `app/Cargo.toml` und `app/Cargo.lock` (App) oder `core/Cargo.toml` und den beiden `Cargo.lock` (Server) erhöhen, zum Beispiel auf `0.1.1`.
-2. Einen Tag setzen: `client-v0.1.1-alpha` oder `server-v0.1.1-alpha`. GitHub baut, testet und legt das Release an.
+2. Auf GitHub ein Release mit dem Tag `client-v0.1.1-alpha` oder `server-v0.1.1-alpha` anlegen, oder nur den Tag setzen. GitHub baut, testet und hängt die Dateien an.
 3. Der Admin wählt die Dateien des Client-Releases in seiner App aus, danach erneuern sich alle Apps von selbst.
