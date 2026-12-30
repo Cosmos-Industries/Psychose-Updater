@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Psychose Updater</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand"><span class="glyph" id="brand"></span><span><b>Psychose</b><small>Season 4</small></span></div>
+    <nav id="nav" aria-label="Bereiche"></nav>
+    <div class="role" role="group" aria-label="Ansicht">
+      <button data-role="player">Spieler</button><button data-role="admin">Admin</button>
+    </div>
+    <label class="demo">Prototyp, Beispieldaten
+      <select id="demo" aria-label="Zustand des Prototyps">
+        <option value="setup">Erster Start</option><option value="update">Update verfügbar</option>
+        <option value="ready">Alles aktuell</option><option value="offline">Offline</option>
+      </select></label>
+  </aside>
+  <main id="main" tabindex="-1"></main>
+</div>
+<div id="live" class="sr" aria-live="polite"></div>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
