@@ -1,0 +1,38 @@
+# Vorlage für den Admin. Kopieren als pack-regeln.toml und anpassen.
+name = "Psychose"
+minecraft = "1.21.1"
+neoforge = "21.1.0" # bitte die Version aus deiner Instanz eintragen
+
+# Was neben den Mods mitgeliefert wird. Alles davon ist öffentlich lesbar, also keine Dateien mit Passwörtern oder Tokens.
+include = ["config"]
+exclude = ["*.bak", "*.log"]
+# Diese Dateien ersetzen auf dem Server auch geänderte Configs. Bei Spielern bleibt deren Fassung immer erhalten.
+force = []
+# Öffentliche Schlüssel weiterer Admins
+admins = []
+
+# Kommt bei allen in die Serverliste, die Adresse ist öffentlich lesbar
+# [server]
+# address = "mc.example.de"
+# name = "Psychose"
+# restarts = ["04:00", "16:00"]
+# zone = "Europe/Berlin"
+
+# Eigene Mod des Admins, gehört nicht ins Pack
+# [[mod]]
+# match = "meine-mod-*.jar"
+# ignore = true
+
+# Mod außerhalb von Modrinth, mit Erlaubnis des Autors selbst hochladen
+# [[mod]]
+# match = "andere-mod-*.jar"
+# name = "Andere Mod"
+# category = "Technik"
+# side = "both" # client, server oder both
+# host = true   # oder: url = "https://…"
+
+# Optionale Mod, die Spieler einschalten können
+# [[mod]]
+# match = "karte-*.jar"
+# optional = true
+# default = false

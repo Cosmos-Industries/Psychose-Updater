@@ -1,0 +1,1180 @@
+//! Ganzer Ablauf vom Veröffentlichen bis zum Zurückrollen, für jeden Speicherort gleich.
+use base64::{Engine, prelude::BASE64_STANDARD as B64};
+use ed25519_dalek::SigningKey;
+use psychose::{engine::{Engine as App, Event}, launchers::{Dirs, Install, Kind, Launcher}, location::Location, pack::*, setup::*, step::Step, transfer::{What, transfer}, publish::*, serve::Host, sign, update::*, util::*};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, fs, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::Duration};
+use tempfile::TempDir;
+use tiny_http::{Method, Response, Server};
+
+const TOKEN: &str = "test-token-mit-mehr-als-24-zeichen";
+
+fn http(f: impl Fn(&Method, &str, &str, Vec<u8>) -> (u16, Vec<u8>) + Send + 'static) -> String {
+    let s = Server::http("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", s.server_addr().to_ip().unwrap());
+    std::thread::spawn(move || {
+        while let Ok(mut rq) = s.recv() {
+            let mut b = Vec::new();
+            rq.as_reader().read_to_end(&mut b).unwrap();
+            let auth = rq.headers().iter().find(|h| h.field.equiv("Authorization")).map(|h| h.value.to_string()).unwrap_or_default();
+            let (code, body) = f(&rq.method().clone(), rq.url(), &auth, b);
+            let _ = rq.respond(Response::from_data(body).with_status_code(code));
+        }
+    });
+    base
+}
+
+type Jars = Arc<Mutex<BTreeMap<String, (String, Vec<u8>)>>>; // Prüfsumme → (Projekt, Inhalt)
+
+/// Modrinth-Nachbau: kennt alle Mods aus `jars`
+fn modrinth(jars: Jars) -> String {
+    let own = Arc::new(Mutex::new(String::new()));
+    let o = own.clone();
+    let base = http(move |_, url, _, body| {
+        let jars = jars.lock().unwrap();
+        if url == "/v2/version_files" {
+            let rq: Value = serde_json::from_slice(&body).unwrap();
+            let mut out = json!({});
+            for h in rq["hashes"].as_array().unwrap() {
+                let h = h.as_str().unwrap();
+                if let Some((p, data)) = jars.get(h) {
+                    out[h] = json!({"id": &h[..8], "project_id": p, "version_number": String::from_utf8_lossy(data).rsplit(' ').next(),
+                        "files": [{"hashes": {"sha512": h}, "url": format!("{}/cdn/{h}", o.lock().unwrap())}]});
+                }
+            }
+            return (200, out.to_string().into_bytes());
+        }
+        if url.starts_with("/v2/projects") {
+            let mut ps: Vec<&String> = jars.values().map(|j| &j.0).collect();
+            ps.dedup();
+            let list: Vec<Value> = ps.iter().map(|p| json!({"id": p, "slug": p.to_lowercase(), "title": p, "categories": ["optimization"],
+                "client_side": "required", "server_side": if **p == "Sodium" { "unsupported" } else { "required" }})).collect();
+            return (200, json!(list).to_string().into_bytes());
+        }
+        match jars.get(url.trim_start_matches("/cdn/")) {
+            Some((_, d)) => (200, d.clone()),
+            None => (404, vec![]),
+        }
+    });
+    *own.lock().unwrap() = base.clone();
+    base
+}
+
+#[derive(Default)]
+struct Git {
+    objects: BTreeMap<String, Value>, // Baum: Pfad → base64, Commit: {tree, parent}
+    head: Option<String>,
+    public: bool,
+}
+
+/// GitHub-Nachbau mit Blobs, Bäumen und Commits. Ein leeres Repo verhält sich wie bei GitHub.
+fn github(git: Arc<Mutex<Git>>) -> String {
+    http(move |m, url, auth, body| {
+        let mut g = git.lock().unwrap();
+        let j = |v: Value| (200, v.to_string().into_bytes());
+        let files = |g: &Git, commit: &str| g.objects.get(commit).map(|c| g.objects[c["tree"].as_str().unwrap()].clone());
+        let dec = |p: &str| psychose::location::decode(p).unwrap();
+        if let Some(p) = url.strip_prefix("/raw/o/pack/main/") {
+            let f = g.head.clone().and_then(|h| files(&g, &h)).and_then(|f| f[dec(p)].as_str().map(|s| B64.decode(s).unwrap()));
+            return f.map_or((404, vec![]), |b| (200, b));
+        }
+        if auth != format!("Bearer {TOKEN}") {
+            return (401, vec![]);
+        }
+        let Some(p) = url.strip_prefix("/api/repos/o/pack") else { return (404, vec![]) };
+        let put = |g: &mut Git, v: Value| {
+            let id = random_hex(20).unwrap();
+            g.objects.insert(id.clone(), v);
+            id
+        };
+        let rq: Value = serde_json::from_slice(&body).unwrap_or_default();
+        match (m, p) {
+            (Method::Get, "") => j(json!({"private": !g.public})),
+            (Method::Get, "/git/ref/heads/main") => match &g.head {
+                Some(h) => j(json!({"object": {"sha": h}})),
+                None => (409, b"Git Repository is empty.".to_vec()),
+            },
+            (Method::Put, "/contents/README.md") => {
+                let t = put(&mut g, json!({"README.md": rq["content"]}));
+                let c = put(&mut g, json!({"tree": t}));
+                g.head = Some(c.clone());
+                j(json!({"commit": {"sha": c}}))
+            }
+            (Method::Get, p) if p.starts_with("/contents/") => {
+                let (path, r) = p[10..].split_once("?ref=").unwrap();
+                match files(&g, r).unwrap()[dec(path)].as_str() {
+                    Some(s) => (200, B64.decode(s).unwrap()),
+                    None => (404, vec![]),
+                }
+            }
+            (Method::Get, p) if p.starts_with("/git/commits/") => j(json!({"tree": {"sha": g.objects[&p[13..]]["tree"]}})),
+            (Method::Post, "/git/blobs") => {
+                let id = put(&mut g, rq["content"].clone());
+                j(json!({"sha": id}))
+            }
+            (Method::Post, "/git/trees") => {
+                let mut t = g.objects[rq["base_tree"].as_str().unwrap()].clone();
+                for e in rq["tree"].as_array().unwrap() {
+                    let c = e["content"].as_str().map(|c| json!(B64.encode(c))).unwrap_or_else(|| g.objects[e["sha"].as_str().unwrap()].clone());
+                    t[e["path"].as_str().unwrap()] = c;
+                }
+                let id = put(&mut g, t);
+                j(json!({"sha": id}))
+            }
+            (Method::Post, "/git/commits") => {
+                let id = put(&mut g, json!({"tree": rq["tree"], "parent": rq["parents"][0]}));
+                j(json!({"sha": id}))
+            }
+            (Method::Patch, "/git/refs/heads/main") => {
+                let c = rq["sha"].as_str().unwrap().to_string();
+                if g.objects[&c]["parent"].as_str() != g.head.as_deref() {
+                    return (422, b"Update is not a fast forward".to_vec());
+                }
+                g.head = Some(c);
+                j(json!({}))
+            }
+            _ => (404, vec![]),
+        }
+    })
+}
+
+struct World {
+    game: psychose::status::GameServer,
+    tmp: TempDir,
+    jars: Jars,
+    modrinth: String,
+    at: Location,
+    folder: Option<PathBuf>,
+    key: SigningKey,
+    git: Arc<Mutex<Git>>,
+}
+
+fn put(p: &Path, s: &str) {
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, s).unwrap();
+}
+
+fn text(p: &Path) -> String {
+    fs::read_to_string(p).unwrap_or_else(|_| "fehlt".into())
+}
+
+impl World {
+    fn new(kind: &str) -> World {
+        let tmp = TempDir::new().unwrap();
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let git = Arc::new(Mutex::new(Git { public: true, ..Default::default() }));
+        let (mut folder, dir) = (None, tmp.path().join("server ü"));
+        let at = if kind == "github" {
+            let b = github(git.clone());
+            Location::Github { owner: "o".into(), repo: "pack".into(), branch: "main".into(), raw: format!("{b}/raw"), api: format!("{b}/api") }
+        } else {
+            let h = Host::bind("127.0.0.1:0", dir.clone(), TOKEN.into(), vec![sign::public(&key)]).unwrap();
+            let base = format!("http://{}", h.addr().unwrap());
+            std::thread::spawn(move || h.run());
+            folder = (kind == "ordner").then_some(dir);
+            Location::Web { base }
+        };
+        let jars = Jars::default();
+        let w = World { modrinth: modrinth(jars.clone()), tmp, jars, at, folder, key, git, game: Default::default() };
+        for (f, p, c) in [("sodium-1.jar", "Sodium", "sodium 1"), ("create-1.jar", "Create", "create 1"), ("map-1.jar", "Map", "map 1")] {
+            w.jar(f, p, c);
+        }
+        put(&w.src("mods/eigene.jar"), "nur beim admin");
+        put(&w.src("mods/social-credit-2.jar"), "selbst gehostet \u{1}");
+        fs::write(w.src("mods/social-credit-2.jar"), [0xff, 0xfe, 0, 1]).unwrap();
+        put(&w.src("config/a b/größe.toml"), "x = 1");
+        put(&w.src("config/pflicht.toml"), "p = 1");
+        put(&w.src("config/geheim.toml"), "botToken = \"abcdefgh12345\"");
+        put(&w.src("config/alt.bak"), "weg");
+        fs::create_dir_all(w.dir("")).unwrap();
+        w
+    }
+    fn src(&self, p: &str) -> PathBuf {
+        self.tmp.path().join("quelle").join(p)
+    }
+    fn dir(&self, p: &str) -> PathBuf {
+        self.tmp.path().join("spieler").join(p)
+    }
+    fn jar(&self, file: &str, project: &str, content: &str) {
+        put(&self.src(&format!("mods/{file}")), content);
+        self.jars.lock().unwrap().insert(digest("sha512", content.as_bytes()).unwrap(), (project.into(), content.into()));
+    }
+    /// Echte Mod-Datei mit Mod-ID
+    fn mod_jar(&self, file: &str, project: &str, id: &str, extra: &str) -> Vec<u8> {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        z.start_file("META-INF/neoforge.mods.toml", zip::write::SimpleFileOptions::default()).unwrap();
+        write!(z, "[[mods]]\nmodId = \"{id}\"\n# {extra}").unwrap();
+        let b = z.finish().unwrap().into_inner();
+        if !project.is_empty() {
+            fs::write(self.src(&format!("mods/{file}")), &b).unwrap();
+            self.jars.lock().unwrap().insert(digest("sha512", &b[..]).unwrap(), (project.into(), b.clone()));
+        }
+        b
+    }
+    fn dirs(&self) -> Dirs {
+        let h = self.tmp.path().join("heim");
+        Dirs { data: h.join("daten"), app: h.join("app"), documents: h.join("Documents"), home: h }
+    }
+    fn quelle(&self) -> Quelle {
+        let Location::Web { base } = &self.at else { panic!() };
+        Quelle { from: base.clone(), keys: vec![sign::public(&self.key)], paused: false }
+    }
+    fn setup<'a>(&self, dirs: &'a Dirs, progress: &'a (dyn Fn(Step) + Sync), neoforge: &'a str) -> Setup<'a> {
+        let exe = self.tmp.path().join("psychose exe");
+        fs::write(&exe, "programm").unwrap();
+        Setup { dirs, quelle: self.quelle(), choices: BTreeMap::new(), progress, neoforge, exe }
+    }
+    fn root(&self) -> PathBuf {
+        self.tmp.path().join("server ü")
+    }
+    fn rules(&self) -> Rules {
+        let r: Rules = toml::from_str(
+            r#"
+            name = "Psychose"
+            minecraft = "1.21.1"
+            neoforge = "21.1.200"
+            include = ["config"]
+            exclude = ["*.bak"]
+            force = ["config/pflicht*"]
+            [[mod]]
+            match = "eigene*.jar"
+            ignore = true
+            [[mod]]
+            match = "social-credit-*.jar"
+            name = "Social Credit"
+            category = "Eigene"
+            host = true
+            [[mod]]
+            match = "map-*.jar"
+            optional = true
+        "#,
+        )
+        .unwrap();
+        Rules { server: self.game.clone(), ..r }
+    }
+    fn target(&self) -> Target {
+        let mut t = Target::new(&self.at, self.folder.clone(), Some(TOKEN.into())).unwrap();
+        t.connect().unwrap();
+        t
+    }
+    fn plan(&self, t: &Target, version: &str) -> anyhow::Result<Plan> {
+        let d = Draft { source: &self.src(""), rules: &self.rules(), public: &self.at, version, notes: "Hallo", modrinth: &self.modrinth, time: 1, progress: &|_| {} };
+        plan(&d, t, &self.key)
+    }
+    fn publish(&self, version: &str) -> Plan {
+        let t = self.target();
+        let p = self.plan(&t, version).unwrap();
+        t.upload(&p.files, &sign::seal(&p.latest, &self.key).unwrap(), version, &|_| {}).unwrap();
+        p
+    }
+    fn updater(&self) -> Updater {
+        Updater { dir: self.dir(""), cache: self.tmp.path().join("cache"), side: Side::Client, keys: vec![sign::public(&self.key)] }
+    }
+    fn update(&self) -> anyhow::Result<Report> {
+        self.updater().update(&self.at, &BTreeMap::new(), false, &|_| {})
+    }
+}
+
+fn ablauf(kind: &str) {
+    let w = World::new(kind);
+    let p = w.publish("1.0");
+    assert_eq!(p.changes.len(), 5, "{:?}", p.changes);
+    assert_eq!(p.warnings.len(), 1, "{:?}", p.warnings);
+    assert!(w.plan(&w.target(), "1.1").err().unwrap().to_string().contains("nichts geändert"));
+    assert!(w.plan(&w.target(), "1.0").err().unwrap().to_string().contains("gibt es schon"));
+
+    // Erste Installation, eigene Dateien des Spielers bleiben
+    put(&w.dir("mods/meine.jar"), "meins");
+    put(&w.dir("options.txt"), "fov:90");
+    let r = w.update().unwrap();
+    assert_eq!((r.added.len(), r.version.as_str()), (6, "1.0"), "{r:?}");
+    assert_eq!(r.versions["neoforge"], "21.1.200");
+    assert_eq!(text(&w.dir("mods/create-1.jar")), "create 1");
+    assert_eq!(fs::read(w.dir("mods/social-credit-2.jar")).unwrap(), [0xff, 0xfe, 0, 1]);
+    assert_eq!(text(&w.dir("config/a b/größe.toml")), "x = 1");
+    for f in ["mods/map-1.jar", "mods/eigene.jar", "config/alt.bak"] {
+        assert!(!w.dir(f).exists(), "{f}");
+    }
+    assert!(w.update().unwrap().current);
+    assert!(w.updater().rollback(&|_| {}).is_err(), "nach der ersten Installation gibt es kein Zurück");
+
+    // Server bekommt keine Client-Mods
+    let srv = w.tmp.path().join("mcserver");
+    fs::create_dir(&srv).unwrap();
+    Updater { dir: srv.clone(), side: Side::Server, ..w.updater() }.update(&w.at, &BTreeMap::new(), false, &|_| {}).unwrap();
+    assert!(srv.join("mods/create-1.jar").exists() && !srv.join("mods/sodium-1.jar").exists());
+
+    // Optionale Mod einschalten, Auswahl bleibt gemerkt
+    let on = BTreeMap::from([("map".to_string(), true)]);
+    assert_eq!(w.updater().update(&w.at, &on, false, &|_| {}).unwrap().added, ["mods/map-1.jar"]);
+
+    // Zweite Version: aktualisiert, entfernt, neu, Configs
+    fs::remove_file(w.src("mods/create-1.jar")).unwrap();
+    fs::remove_file(w.src("mods/sodium-1.jar")).unwrap();
+    w.jar("create-2.jar", "Create", "create 2");
+    w.jar("neu-1.jar", "Neu", "neu 1");
+    put(&w.src("config/a b/größe.toml"), "x = 2");
+    put(&w.src("config/pflicht.toml"), "p = 2");
+    put(&w.dir("config/a b/größe.toml"), "x = 99");
+    put(&w.dir("config/pflicht.toml"), "p = 99");
+    let p = w.publish("1.1");
+    let c: Vec<String> = p.changes.iter().map(|c| c.to_string()).collect();
+    assert_eq!(c, ["Neu          Neu 1", "Aktualisiert Create 1 auf 2", "Aktualisiert Einstellungen: 2 Dateien", "Entfernt     Sodium"]);
+    let r = w.update().unwrap();
+    assert_eq!(r.kept, ["config/a b/größe.toml", "config/pflicht.toml"]);
+    assert!(r.conflicts.is_empty());
+    assert_eq!(text(&w.dir("config/a b/größe.toml")), "x = 99");
+    assert_eq!(text(&w.dir("config/pflicht.toml")), "p = 99");
+    assert!(!w.dir("mods/create-1.jar").exists() && !w.dir("mods/sodium-1.jar").exists() && w.dir("mods/map-1.jar").exists());
+    let log = w.at.release(&w.at.latest(&w.updater().keys).unwrap()).unwrap().meta.changelog;
+    assert_eq!(log.iter().map(|e| e.version.as_str()).collect::<Vec<_>>(), ["1.1", "1.0"]);
+
+    // Zurückrollen, danach nicht sofort wieder aktualisieren
+    assert_eq!(w.updater().rollback(&|_| {}).unwrap(), "1.0");
+    assert_eq!(text(&w.dir("mods/create-1.jar")), "create 1");
+    assert_eq!(text(&w.dir("config/pflicht.toml")), "p = 99");
+    assert!(!w.dir("mods/create-2.jar").exists() && !w.dir("mods/neu-1.jar").exists());
+    assert!(w.update().unwrap().skipped);
+    put(&w.src("config/pflicht.toml"), "p = 3");
+    w.publish("1.2");
+    assert_eq!(w.update().unwrap().version, "1.2");
+
+    // Reparieren ersetzt beschädigte Mods
+    fs::remove_file(w.dir("mods/create-2.jar")).unwrap();
+    put(&w.dir("mods/create-2.jar"), "kaputt");
+    assert!(w.update().unwrap().current);
+    let r = w.updater().update(&w.at, &BTreeMap::new(), true, &|_| {}).unwrap();
+    assert_eq!(r.replaced, ["mods/create-2.jar"]);
+    assert_eq!(text(&w.dir("mods/create-2.jar")), "create 2");
+    assert_eq!((text(&w.dir("mods/meine.jar")), text(&w.dir("options.txt"))), ("meins".into(), "fov:90".into()));
+
+    // Fremder Schlüssel wird abgelehnt
+    let fremd = Updater { keys: vec![sign::public(&SigningKey::from_bytes(&[8; 32]))], ..w.updater() };
+    assert!(format!("{:#}", fremd.update(&w.at, &BTreeMap::new(), true, &|_| {}).unwrap_err()).contains("unterschrieben"));
+}
+
+#[test]
+fn ablauf_github() {
+    ablauf("github");
+}
+
+#[test]
+fn ablauf_eigener_server() {
+    ablauf("server");
+}
+
+#[test]
+fn ablauf_ordner() {
+    ablauf("ordner");
+}
+
+/// Zwei Admins veröffentlichen gleichzeitig: der zweite wird abgewiesen, nichts geht verloren.
+fn gleichzeitig(kind: &str) {
+    let w = World::new(kind);
+    let (a, b) = (w.target(), w.target());
+    let (pa, pb) = (w.plan(&a, "1").unwrap(), w.plan(&b, "2").unwrap());
+    a.upload(&pa.files, &sign::seal(&pa.latest, &w.key).unwrap(), "1", &|_| {}).unwrap();
+    let e = b.upload(&pb.files, &sign::seal(&pb.latest, &w.key).unwrap(), "2", &|_| {}).unwrap_err();
+    assert!(e.to_string().contains("jemand anderes"), "{e:#}");
+    assert_eq!(w.update().unwrap().version, "1");
+}
+
+#[test]
+fn gleichzeitig_github() {
+    gleichzeitig("github");
+}
+
+#[test]
+fn gleichzeitig_server() {
+    gleichzeitig("server");
+}
+
+#[test]
+fn privates_repo_und_falscher_token() {
+    let w = World::new("github");
+    w.git.lock().unwrap().public = false;
+    let connect = |t: &str| format!("{:#}", Target::new(&w.at, None, Some(t.into())).unwrap().connect().unwrap_err());
+    assert!(connect(TOKEN).contains("privat"));
+    assert!(connect("falsch").contains("lehnt den Token ab"));
+
+    let w = World::new("server");
+    let t = Target::new(&w.at, None, Some("falsch".into())).unwrap();
+    let p = w.plan(&t, "1").unwrap();
+    assert!(t.upload(&p.files, b"{}", "1", &|_| {}).unwrap_err().to_string().contains("Zugang"));
+    assert!(!w.tmp.path().join("server ü/versions").exists());
+    // Pfade außerhalb und fremde Bereiche
+    let base = w.at.url("");
+    let auth = format!("Bearer {TOKEN}");
+    for bad in ["..%2f..%2fx", "versions/..%2f..%2fx", "etc/passwd", "versions/%2e%2e/x"] {
+        let (code, _) = psychose::http::send(psychose::http::Method::Put, &format!("{base}{bad}"), &[("authorization", &auth)], b"x").unwrap();
+        assert_eq!(code, 404, "{bad}");
+    }
+}
+
+#[test]
+fn unbekannte_mod_stoppt_veroeffentlichen() {
+    let w = World::new("ordner");
+    put(&w.src("mods/fremd.jar"), "unbekannt");
+    assert!(w.plan(&w.target(), "1").err().unwrap().to_string().contains("fremd.jar"));
+}
+
+/// Kaputter Download oder manipulierte Datei: die alte Version bleibt vollständig.
+#[test]
+fn fehler_lassen_alles_wie_es_war() {
+    let w = World::new("ordner");
+    w.publish("1");
+    w.update().unwrap();
+    let vorher = fs::read(w.dir(".psychose/state.json")).unwrap();
+    fs::remove_file(w.src("mods/create-1.jar")).unwrap();
+    w.jar("create-2.jar", "Create", "create 2");
+    let p = w.publish("2");
+    let hash = digest("sha512", &b"create 2"[..]).unwrap();
+    w.jars.lock().unwrap().get_mut(&hash).unwrap().1 = b"boese".to_vec();
+    assert!(format!("{:#}", w.update().unwrap_err()).contains("Prüfsumme"));
+    assert_eq!(fs::read(w.dir(".psychose/state.json")).unwrap(), vorher);
+    assert!(w.dir("mods/create-1.jar").exists() && !w.dir("mods/create-2.jar").exists());
+
+    // Datei am Speicherort verändert
+    w.jars.lock().unwrap().get_mut(&hash).unwrap().1 = b"create 2".to_vec();
+    let pack = w.folder.as_ref().unwrap().join(&p.latest.path).join("pack.toml");
+    let gut = fs::read(&pack).unwrap();
+    fs::write(&pack, "name = \"x\"").unwrap();
+    assert!(format!("{:#}", w.update().unwrap_err()).contains("Prüfsumme"));
+    fs::write(&pack, gut).unwrap();
+
+    // Ein Ordner blockiert die letzte Datei: vorherige Änderungen werden zurückgenommen
+    fs::create_dir_all(w.dir(".psychose/staging")).unwrap();
+    fs::remove_dir(w.dir(".psychose/staging")).unwrap();
+    fs::create_dir_all(w.dir("mods/create-2.jar/x")).unwrap();
+    assert!(w.update().is_err());
+    assert!(w.dir("mods/create-1.jar").exists());
+    fs::remove_dir_all(w.dir("mods/create-2.jar")).unwrap();
+    assert_eq!(w.update().unwrap().version, "2");
+
+    // Alte, echte Unterschrift untergeschoben
+    let alt = Latest { sequence: 1, version: "1".into(), ..p.latest };
+    fs::write(w.folder.as_ref().unwrap().join("latest.json"), sign::seal(&alt, &w.key).unwrap()).unwrap();
+    assert!(w.update().unwrap_err().to_string().contains("ältere Version"));
+}
+
+/// Absturz an jeder möglichen Stelle: der nächste Start stellt den alten Stand her und aktualisiert dann.
+#[test]
+fn absturz_wird_aufgeraeumt() {
+    for schritt in 0..=4 {
+        let w = World::new("ordner");
+        w.publish("1");
+        w.update().unwrap();
+        let old: Value = serde_json::from_slice(&fs::read(w.dir(".psychose/state.json")).unwrap()).unwrap();
+        fs::remove_file(w.src("mods/create-1.jar")).unwrap();
+        w.jar("create-2.jar", "Create", "create 2");
+        put(&w.src("config/pflicht.toml"), "p = 2");
+        w.publish("2");
+        let (c2, p2) = (digest("sha512", &b"create 2"[..]).unwrap(), sha256(b"p = 2"));
+        let ops = json!([{"path": "mods/create-1.jar", "had_old": true, "new": null},
+            {"path": "config/pflicht.toml", "had_old": true, "new": ["sha256", p2]},
+            {"path": "mods/create-2.jar", "had_old": false, "new": ["sha512", c2]}]);
+        fs::write(w.dir(".psychose/journal.json"), json!({"ops": ops, "old": old}).to_string()).unwrap();
+        let backup = |p: &str| {
+            let to = w.dir(".psychose/backup").join(p);
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            fs::rename(w.dir(p), to).unwrap();
+        };
+        if schritt > 0 { backup("mods/create-1.jar") }
+        if schritt > 1 { backup("config/pflicht.toml") }
+        if schritt > 2 { put(&w.dir("config/pflicht.toml"), "p = 2") }
+        if schritt > 3 { put(&w.dir("mods/create-2.jar"), "create 2") }
+        // Speicherort weg: es wird nur aufgeräumt
+        let weg = Location::Web { base: w.at.url("versions/fehlt") };
+        assert!(w.updater().update(&weg, &BTreeMap::new(), false, &|_| {}).is_err());
+        assert_eq!(text(&w.dir("mods/create-1.jar")), "create 1", "Schritt {schritt}");
+        assert_eq!(text(&w.dir("config/pflicht.toml")), "p = 1", "Schritt {schritt}");
+        assert!(!w.dir("mods/create-2.jar").exists(), "Schritt {schritt}");
+        assert!(w.update().unwrap().conflicts.is_empty());
+        assert_eq!(text(&w.dir("mods/create-2.jar")), "create 2");
+    }
+}
+
+#[test]
+fn schluessel_und_code() {
+    let t = TempDir::new().unwrap();
+    let f = t.path().join("k.json");
+    assert!(sign::generate(&f, "kurz").is_err());
+    let p = sign::generate(&f, "langer code").unwrap();
+    assert!(sign::generate(&f, "langer code").is_err(), "nie überschreiben");
+    assert_eq!(sign::public(&sign::unlock(&f, "langer code").unwrap()), p);
+    assert!(sign::unlock(&f, "falscher code").unwrap_err().to_string().contains("Code"));
+}
+
+#[test]
+fn boese_packs() {
+    let hash = "a".repeat(64);
+    for (path, ok) in [("config/a.toml", true), ("../a", false), ("saves/w/level.dat", false), ("Options.txt", false), (".psychose/state.json", false), ("C:/x", false)] {
+        let (index, ih) = to_toml(&Index { hash_format: "sha256".into(), files: vec![IndexFile { file: path.into(), hash: hash.clone(), hash_format: None, metafile: false, preserve: false }] }).unwrap();
+        let (pack, ph) = to_toml(&Pack { name: "x".into(), author: "".into(), version: "1".into(), pack_format: DEFAULT_FORMAT.into(), index: IndexRef { file: "index.toml".into(), hash_format: "sha256".into(), hash: ih }, versions: BTreeMap::new() }).unwrap();
+        let meta = serde_json::to_vec(&Meta::default()).unwrap();
+        let l = Latest { format: 1, sequence: 1, version: "1".into(), path: "versions/1".into(), pack_sha256: ph, meta_sha256: sha256(&meta) };
+        let r = Release::load(&l, |p, _| Ok(match p.rsplit('/').next().unwrap() { "index.toml" => index.clone(), "pack.toml" => pack.clone(), _ => meta.clone() }));
+        assert_eq!(r.is_ok(), ok, "{path}");
+    }
+}
+
+fn done(o: Outcome) -> (Install, Report) {
+    match o {
+        Outcome::Done(i, r) => (i, r),
+        Outcome::Import(f) => panic!("Import erwartet: {f:?}"),
+    }
+}
+
+fn prism(d: &Dirs) -> Launcher {
+    put(&d.data.join("PrismLauncher/prismlauncher.cfg"), "[General]\nInstanceDir=instances\n");
+    d.detect().into_iter().find(|l| l.kind == Kind::Prism).unwrap()
+}
+
+#[test]
+fn launcher_werden_erkannt() {
+    let w = World::new("ordner");
+    let d = w.dirs();
+    assert!(d.detect().is_empty());
+    let mc = if cfg!(windows) { d.data.join(".minecraft") } else { d.home.join(".minecraft") };
+    put(&mc.join("launcher_profiles.json"), "{}");
+    put(&d.data.join("ModrinthApp/app.db"), "");
+    put(&d.data.join("PrismLauncher/leer.txt"), "deinstalliert");
+    fs::create_dir_all(d.home.join("curseforge/minecraft/Instances")).unwrap();
+    put(&d.data.join("multimc/multimc.cfg"), &format!("InstanceDir={}\n", d.home.join("mm").display().to_string().replace('\\', "/")));
+    let f = d.detect();
+    assert_eq!(f.iter().map(|l| l.kind).collect::<Vec<_>>(), [Kind::Modrinth, Kind::Curseforge, Kind::Minecraft, Kind::Multimc]);
+    assert_eq!(f[3].roots, [d.home.join("mm")]);
+}
+
+#[test]
+fn prism_einrichten_und_einstellungen_behalten() {
+    let w = World::new("ordner");
+    w.publish("1");
+    let d = w.dirs();
+    let l = prism(&d);
+    let steps = Mutex::new(Vec::new());
+    let say = |s: Step| steps.lock().unwrap().push(s.to_string());
+    let s = w.setup(&d, &say, "");
+    let (i, _) = done(s.run(&l, Duration::ZERO).unwrap());
+    let inst = d.data.join("PrismLauncher/instances/Psychose");
+    assert_eq!(i.dir, inst.join("minecraft"));
+    let cfg = text(&inst.join("instance.cfg"));
+    assert!(cfg.starts_with("[General]\nConfigVersion") && !cfg.contains("PreLaunchCommand"), "{cfg}");
+    assert!(text(&inst.join("mmc-pack.json")).contains("21.1.200"));
+    let texte = steps.lock().unwrap().join("\n");
+    for t in ["Suche nach Updates", "Lese Modliste von Version 1", "Lade Create, ", "Create ist geladen und geprüft", " von 6", "Installiere Sodium", "Fertig"] {
+        assert!(texte.contains(t), "{t} fehlt in\n{texte}");
+    }
+
+    // Tasten, Grafik und Configs überleben Update und Zurückrollen
+    put(&i.dir.join("options.txt"), "key_key.jump:key.keyboard.j");
+    put(&i.dir.join("config/a b/größe.toml"), "x = 7");
+    put(&i.dir.join("config/pflicht.toml"), "p = 7");
+    put(&i.dir.join("config/eigene-mod.toml"), "e = 7");
+    for (p, c) in [("a b/größe.toml", "x = 2"), ("pflicht.toml", "p = 2"), ("geheim.toml", "g = 2")] {
+        put(&w.src("config").join(p), c);
+    }
+    w.publish("2");
+    let u = updater(&d, &i.dir, &w.quelle().keys);
+    u.update(&w.at, &BTreeMap::new(), false, &|_| {}).unwrap();
+    assert_eq!(text(&i.dir.join("config/geheim.toml")), "g = 2");
+    put(&i.dir.join("config/geheim.toml"), "g = 7 nach dem Update geändert");
+    let pruefe = || {
+        for (p, c) in [("options.txt", "key_key.jump:key.keyboard.j"), ("config/a b/größe.toml", "x = 7"), ("config/pflicht.toml", "p = 7"), ("config/eigene-mod.toml", "e = 7"), ("config/geheim.toml", "g = 7 nach dem Update geändert")] {
+            assert_eq!(text(&i.dir.join(p)), c, "{p}");
+        }
+    };
+    pruefe();
+    u.rollback(&|_| {}).unwrap();
+    pruefe();
+    put(&w.src("config/geheim.toml"), "g = 3");
+    w.publish("3");
+    u.update(&w.at, &BTreeMap::new(), false, &|_| {}).unwrap();
+    pruefe();
+
+    // Zweites Einrichten nutzt dieselbe Instanz, neue NeoForge-Version wird eingetragen
+    done(s.run(&l, Duration::ZERO).unwrap());
+    assert_eq!(fs::read_dir(d.data.join("PrismLauncher/instances")).unwrap().count(), 1);
+    let v = BTreeMap::from([("minecraft".into(), "1.21.1".into()), ("neoforge".into(), "21.1.999".into())]);
+    assert!(ensure_loader(&i, &v, "", &d, &|_| {}).unwrap().is_none());
+    assert!(text(&inst.join("mmc-pack.json")).contains("21.1.999"));
+}
+
+/// Klappt das Laden nicht, bleibt im Launcher keine halbe Instanz zurück.
+#[test]
+fn fehlgeschlagene_einrichtung_hinterlaesst_nichts() {
+    let w = World::new("ordner");
+    w.publish("1");
+    w.jars.lock().unwrap().clear();
+    let d = w.dirs();
+    let l = prism(&d);
+    assert!(w.setup(&d, &|_| {}, "").run(&l, Duration::ZERO).is_err());
+    assert_eq!(fs::read_dir(d.data.join("PrismLauncher/instances")).unwrap().count(), 0);
+    assert!(d.registry().unwrap().installs.is_empty());
+}
+
+#[test]
+fn import_in_modrinth_und_curseforge() {
+    let w = World::new("ordner");
+    w.publish("1");
+    let d = w.dirs();
+    put(&d.data.join("ModrinthApp/app.db"), "");
+    fs::create_dir_all(d.home.join("curseforge/minecraft/Instances")).unwrap();
+    let s = w.setup(&d, &|_| {}, "");
+    for (l, index, needle) in d.detect().iter().zip([("modrinth.index.json", "\"neoforge\": \"21.1.200\""), ("manifest.json", "neoforge-21.1.200")]).map(|(l, (a, b))| (l, a, b)) {
+        let Outcome::Import(f) = s.run(l, Duration::ZERO).unwrap() else { panic!() };
+        // der Launcher entpackt die Datei in ein neues Profil
+        let mut z = zip::ZipArchive::new(fs::File::open(&f).unwrap()).unwrap();
+        assert!(std::io::read_to_string(z.by_name(index).unwrap()).unwrap().contains(needle));
+        let marker = std::io::read_to_string(z.by_name("overrides/psychose-updater.json").unwrap()).unwrap();
+        put(&l.roots[0].join("Fremd/psychose-updater.json"), "{\"id\": \"andere\"}");
+        put(&l.roots[0].join("Psychose (1)/psychose-updater.json"), &marker);
+        let (i, _) = done(s.run(l, Duration::ZERO).unwrap());
+        assert_eq!(i.dir, l.roots[0].join("Psychose (1)"));
+        assert!(i.dir.join("mods/create-1.jar").exists() && !l.roots[0].join("Fremd/mods").exists());
+    }
+    let r = d.registry().unwrap();
+    assert_eq!((r.installs.len(), r.pending.len()), (2, 0));
+}
+
+#[cfg(unix)]
+#[test]
+fn minecraft_launcher_mit_neoforge() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new("ordner");
+    w.publish("1");
+    let d = w.dirs();
+    let mc = d.home.join(".minecraft");
+    put(&mc.join("launcher_profiles.json"), r#"{"profiles":{"alt":{"name":"Meins"}},"settings":{"x":1},"version":3}"#);
+    let jar = b"installer".to_vec();
+    let ok = Arc::new(Mutex::new(false));
+    let o = ok.clone();
+    let maven = http(move |_, url, _, _| match url {
+        "/21.1.200/neoforge-21.1.200-installer.jar" => (200, jar.clone()),
+        "/21.1.200/neoforge-21.1.200-installer.jar.sha256" => (200, if *o.lock().unwrap() { sha256(&jar) } else { "0".repeat(64) }.into_bytes()),
+        _ => (404, vec![]),
+    });
+    let java = mc.join("runtime/java-runtime-delta/linux/java-runtime-delta/bin/java");
+    // bricht beim ersten Mal ab, nachdem die Versionsdatei schon da ist
+    let weiter = w.tmp.path().join("weiter");
+    put(&java, &"#!/bin/sh\n[ \"$1 $3\" = \"-jar --installClient\" ] || exit 1\nmkdir -p \"$4/versions/neoforge-21.1.200\"\necho {} > \"$4/versions/neoforge-21.1.200/neoforge-21.1.200.json\"\n[ -e WEITER ]\n".replace("WEITER", weiter.to_str().unwrap()));
+    fs::set_permissions(&java, fs::Permissions::from_mode(0o755)).unwrap();
+    let l = d.detect().remove(0);
+    let s = w.setup(&d, &|_| {}, &maven);
+    assert!(s.run(&l, Duration::ZERO).err().unwrap().to_string().contains("Prüfsumme"));
+    *ok.lock().unwrap() = true;
+    assert!(s.run(&l, Duration::ZERO).err().unwrap().to_string().contains("nicht installieren"));
+    assert!(!text(&mc.join("launcher_profiles.json")).contains("psychose"));
+    fs::write(&weiter, "").unwrap();
+    let (i, _) = done(s.run(&l, Duration::ZERO).unwrap());
+    let v: Value = serde_json::from_str(&text(&mc.join("launcher_profiles.json"))).unwrap();
+    assert_eq!(v["profiles"]["psychose"]["lastVersionId"], "neoforge-21.1.200");
+    assert_eq!(v["profiles"]["psychose"]["gameDir"], i.dir.to_str().unwrap());
+    assert_eq!((&v["profiles"]["alt"]["name"], &v["settings"]["x"], &v["version"]), (&json!("Meins"), &json!(1), &json!(3)));
+}
+
+/// Vorhandene Instanz mit altem Pack übernehmen: alte Pack-Mods weichen, alles Eigene bleibt.
+#[test]
+fn alte_instanz_uebernehmen() {
+    let w = World::new("ordner");
+    w.mod_jar("jei-2.jar", "Jei", "jei", "2");
+    w.publish("1");
+    let d = w.dirs();
+    let dir = w.tmp.path().join("alt");
+    put(&dir.join("options.txt"), "tasten");
+    put(&dir.join("config/pflicht.toml"), "p = meins");
+    fs::create_dir_all(dir.join("mods")).unwrap();
+    fs::write(dir.join("mods/jei-1.jar"), w.mod_jar("", "", "jei", "1")).unwrap();
+    fs::write(dir.join("mods/meine.jar"), w.mod_jar("", "", "meine", "1")).unwrap();
+    let (i, r) = done(w.setup(&d, &|_| {}, "").adopt(Kind::Andere, &dir).unwrap());
+    assert_eq!(r.removed, ["mods/jei-1.jar"]);
+    assert!(!i.dir.join("mods/jei-1.jar").exists() && i.dir.join("mods/jei-2.jar").exists() && i.dir.join("mods/meine.jar").exists());
+    assert_eq!(fs::read_dir(i.dir.join(".psychose/konflikte/mods")).unwrap().count(), 1);
+    assert_eq!((text(&i.dir.join("options.txt")), text(&i.dir.join("config/pflicht.toml"))), ("tasten".into(), "p = meins".into()));
+    // Später selbst hinzugefügt: nur Hinweis
+    fs::write(i.dir.join("mods/jei-9.jar"), w.mod_jar("", "", "jei", "9")).unwrap();
+    let r = updater(&d, &i.dir, &w.quelle().keys).update(&w.at, &BTreeMap::new(), true, &|_| {}).unwrap();
+    assert_eq!(r.duplicates.len(), 1);
+    assert!(i.dir.join("mods/jei-9.jar").exists());
+}
+
+#[test]
+fn umzug() {
+    let w = World::new("ordner");
+    w.publish("1");
+    let d = w.dirs();
+    let (i, _) = done(w.setup(&d, &|_| {}, "").run(&prism(&d), Duration::ZERO).unwrap());
+    let (alt, neu) = (i.dir, w.tmp.path().join("neu"));
+    fs::create_dir(&neu).unwrap();
+    let keys = w.quelle().keys;
+    let (a, b) = (updater(&d, &alt, &keys), updater(&d, &neu, &keys));
+    b.update(&w.at, &BTreeMap::new(), false, &|_| {}).unwrap();
+    for (p, c) in [("options.txt", "tasten"), ("servers.dat", "liste"), ("config/a b/größe.toml", "x = 7"), ("config/jei/mein.ini", "j"), ("saves/Welt ä/level.dat", "welt"), ("saves/Welt ä/session.lock", ""), ("saves/Doppelt/level.dat", "alt"), ("mods/meine.jar", "m"), ("screenshots/1.png", "bild"), ("xaero/karte", "k"), ("logs/latest.log", "log")] {
+        put(&alt.join(p), c);
+    }
+    put(&neu.join("saves/Doppelt/level.dat"), "neu");
+    put(&neu.join("options.txt"), "standard");
+    let m = transfer(&a, &b, What { worlds: true, settings: true, mods: true, screenshots: true }, &|_| {}).unwrap();
+    assert_eq!(m.skipped, ["Welt Doppelt"]);
+    for (p, c) in [("options.txt", "tasten"), ("servers.dat", "liste"), ("config/a b/größe.toml", "x = 7"), ("config/jei/mein.ini", "j"), ("saves/Welt ä/level.dat", "welt"), ("saves/Doppelt/level.dat", "neu"), ("mods/meine.jar", "m"), ("screenshots/1.png", "bild"), ("xaero/karte", "k"), ("logs/latest.log", "fehlt"), ("config/pflicht.toml", "p = 1")] {
+        assert_eq!(text(&neu.join(p)), c, "{p}");
+    }
+    assert_eq!(text(&alt.join("saves/Welt ä/level.dat")), "welt");
+    assert_eq!(fs::read_dir(neu.join(".psychose/konflikte")).unwrap().count(), 2); // options.txt und config
+    // Übernommene Einstellungen überstehen auch das nächste Update
+    put(&w.src("config/a b/größe.toml"), "x = 2");
+    w.publish("2");
+    b.update(&w.at, &BTreeMap::new(), false, &|_| {}).unwrap();
+    assert_eq!(text(&neu.join("config/a b/größe.toml")), "x = 7");
+    assert!(transfer(&a, &a, What { worlds: true, settings: true, mods: true, screenshots: true }, &|_| {}).is_err());
+}
+
+#[test]
+fn pflicht_configs_nur_auf_dem_server() {
+    let w = World::new("ordner");
+    w.publish("1");
+    let s = || Updater { side: Side::Server, ..w.updater() };
+    s().update(&w.at, &BTreeMap::new(), false, &|_| {}).unwrap();
+    put(&w.dir("config/pflicht.toml"), "p = 9");
+    put(&w.src("config/pflicht.toml"), "p = 2");
+    w.publish("2");
+    assert_eq!(s().update(&w.at, &BTreeMap::new(), false, &|_| {}).unwrap().conflicts, ["config/pflicht.toml"]);
+    assert_eq!(text(&w.dir("config/pflicht.toml")), "p = 2");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn laufendes_minecraft_wird_nicht_angefasst() {
+    let w = World::new("ordner");
+    w.publish("1");
+    let java = w.tmp.path().join("java");
+    // bash wartet auf eine Eingabe. Kopien von sleep starten je nach coreutils nicht unter fremdem Namen.
+    fs::copy("/bin/bash", &java).unwrap();
+    let mut c = std::process::Command::new(&java).args(["-c", "read x"]).stdin(std::process::Stdio::piped()).current_dir(w.dir("")).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(c.try_wait().unwrap().is_none(), "Testprogramm läuft nicht");
+    let e = w.update();
+    c.kill().unwrap();
+    c.wait().unwrap();
+    assert!(e.unwrap_err().to_string().contains("Minecraft läuft noch"));
+    assert_eq!(w.update().unwrap().version, "1");
+}
+
+/// App ohne Fenster: Ereignisse landen in der Liste
+fn app(w: &World, d: &Dirs) -> (App, Arc<Mutex<Vec<Event>>>) {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let (e, exe) = (events.clone(), w.tmp.path().join("cli"));
+    fs::write(&exe, "programm").unwrap();
+    let mut app = App::new(d.clone(), exe, Quelle::default(), Box::new(move |x| e.lock().unwrap().push(x)));
+    app.modrinth = w.modrinth.clone();
+    (app, events)
+}
+
+fn einladung(w: &World) -> Value {
+    json!({"invite": format!("{}#{}", w.quelle().from, w.quelle().keys[0])})
+}
+
+fn launcher(a: &App, kind: &str) -> Value {
+    let s = a.call("state", json!({})).unwrap();
+    s["launchers"].as_array().unwrap().iter().find(|l| l["kind"] == kind).unwrap().clone()
+}
+
+#[test]
+fn app_spieler() {
+    let w = World::new("ordner");
+    w.publish("1");
+    let d = w.dirs();
+    prism(&d);
+    put(&d.data.join("ModrinthApp/app.db"), "");
+    let (a, ev) = app(&w, &d);
+    assert!(a.call("state", json!({})).unwrap()["source"].is_null());
+    for falsch in ["", "https://x.de", "https://x.de#kurz"] {
+        assert!(a.call("source", json!({"invite": falsch})).is_err());
+    }
+    a.call("source", einladung(&w)).unwrap();
+    assert_eq!(a.call("state", json!({})).unwrap()["pack"]["version"], "1");
+
+    // Einrichten in zwei Launchern: Prism sofort, Modrinth wartet auf den Import
+    let ids = json!({"ids": [launcher(&a, "prism")["id"], launcher(&a, "modrinth")["id"]]});
+    let r = a.call("setup", ids).unwrap();
+    let file = PathBuf::from(r["import"][0]["file"].as_str().unwrap());
+    let p = launcher(&a, "prism");
+    assert_eq!((&p["used"], &p["default"], &p["version"]), (&json!(true), &json!(true), &json!("1")));
+    a.tick();
+    assert_eq!(a.call("state", json!({})).unwrap()["pending"].as_array().unwrap().len(), 1);
+    let mut z = zip::ZipArchive::new(fs::File::open(file).unwrap()).unwrap();
+    let marker = std::io::read_to_string(z.by_name("overrides/psychose-updater.json").unwrap()).unwrap();
+    put(&d.data.join("ModrinthApp/profiles/Psychose/psychose-updater.json"), &marker);
+    a.tick(); // erkennt den Import ohne weiteres Zutun
+    let s = a.call("state", json!({})).unwrap();
+    assert!(s["pending"].as_array().unwrap().is_empty() && s["job"].is_null());
+    let m = launcher(&a, "modrinth");
+    assert!(m["used"] == true && a.call("mods", json!({})).unwrap().as_array().unwrap().iter().all(|m| m["own"] == false));
+    // Die Starthilfe liegt in jedem Launcher
+    let inst = d.data.join("ModrinthApp/profiles/Psychose");
+    assert!(inst.join(HELPER_FILE).is_file() && Path::new(&text(&inst.join(".psychose/start"))).is_file());
+    assert!(Path::new(p["dir"].as_str().unwrap()).join(HELPER_FILE).is_file());
+
+    // Update kommt von selbst, in beiden Launchern, mit Benachrichtigung und Verlauf
+    fs::remove_file(w.src("mods/create-1.jar")).unwrap();
+    w.jar("create-2.jar", "Create", "2");
+    w.publish("2");
+    ev.lock().unwrap().clear();
+    a.refresh();
+    assert_eq!((&launcher(&a, "prism")["version"], &launcher(&a, "modrinth")["version"]), (&json!("2"), &json!("2")));
+    let events = ev.lock().unwrap().clone();
+    assert!(events.iter().any(|e| matches!(e, Event::Notice { title, text } if title.contains("Version 2") && text.contains("2 Launchern"))));
+    assert!(events.iter().any(|e| matches!(e, Event::Step { text, .. } if text.starts_with("Prism Launcher: "))));
+    let h = a.call("history", json!({})).unwrap();
+    assert!(h[0]["title"] == "Version 2 installiert" && h[0]["lines"].as_array().unwrap().contains(&json!("Neu: mods/create-2.jar")), "{h}");
+    // Nichts Neues: keine Aufgabe, keine Benachrichtigung, kein Eintrag
+    ev.lock().unwrap().clear();
+    a.refresh();
+    assert!(ev.lock().unwrap().iter().all(|e| matches!(e, Event::Changed)));
+    assert_eq!(a.call("history", json!({})).unwrap().as_array().unwrap().len(), h.as_array().unwrap().len());
+
+    // Zurück, bleibt dort, und wieder vor
+    a.call("rollback", json!({})).unwrap();
+    a.refresh();
+    let p = launcher(&a, "prism");
+    assert_eq!((&p["version"], &p["skipped"]), (&json!("1"), &json!(true)));
+    a.call("repair", json!({})).unwrap();
+    assert_eq!(launcher(&a, "prism")["version"], "2");
+
+    // Eigene Mod: hinzufügen, aus, an, fremde Pfade abgelehnt
+    let jar = w.tmp.path().join("meine.jar");
+    fs::write(&jar, w.mod_jar("", "", "meine", "1")).unwrap();
+    a.call("own_add", json!({"files": [jar]})).unwrap();
+    assert!(a.call("own_add", json!({"files": [jar]})).is_err());
+    let own = |on: bool| {
+        let m = a.call("mods", json!({})).unwrap();
+        let m = m.as_array().unwrap().iter().find(|m| m["own"] == true).unwrap().clone();
+        assert_eq!(m["on"], on);
+        m["path"].as_str().unwrap().to_string()
+    };
+    a.call("own_toggle", json!({"path": own(true), "on": false})).unwrap();
+    a.call("own_toggle", json!({"path": own(false), "on": true})).unwrap();
+    assert!(own(true).ends_with(".jar"));
+    for p in ["mods/create-2.jar", "../x.jar", "config/x.jar"] {
+        assert!(a.call("own_toggle", json!({"path": p, "on": false})).is_err(), "{p}");
+    }
+
+    // Offline: Anzeige statt Absturz, installierte Version bleibt
+    fs::rename(w.root().join("latest.json"), w.root().join("weg")).unwrap();
+    a.refresh();
+    assert!(a.call("state", json!({})).unwrap()["offline"].is_string());
+    fs::rename(w.root().join("weg"), w.root().join("latest.json")).unwrap();
+    a.refresh();
+    assert!(a.call("state", json!({})).unwrap()["offline"].is_null());
+
+    // Nicht mehr nutzen
+    a.call("drop", json!({"id": launcher(&a, "modrinth")["id"]})).unwrap();
+    assert_eq!(launcher(&a, "modrinth")["used"], false);
+    assert!(inst.join("mods/create-2.jar").exists() && !inst.join(HELPER_FILE).exists());
+}
+
+/// Ein Umzug, der einen Import braucht, geht nach dem Import von selbst weiter.
+#[test]
+fn app_umzug_mit_import() {
+    let w = World::new("ordner");
+    w.publish("1");
+    let d = w.dirs();
+    prism(&d);
+    put(&d.data.join("ModrinthApp/app.db"), "");
+    let (a, _) = app(&w, &d);
+    a.call("source", einladung(&w)).unwrap();
+    let von = launcher(&a, "prism")["id"].clone();
+    a.call("setup", json!({"ids": [von]})).unwrap();
+    let alt = PathBuf::from(launcher(&a, "prism")["dir"].as_str().unwrap());
+    put(&alt.join("options.txt"), "tasten");
+    let what = json!({"worlds": true, "settings": true, "mods": true, "screenshots": true});
+    let r = a.call("move", json!({"from": von, "to": launcher(&a, "modrinth")["id"], "what": what, "keep": false})).unwrap();
+    assert!(r["import"][0]["file"].is_string());
+    let id = a.call("state", json!({})).unwrap()["pending"][0]["id"].clone();
+    let neu = d.data.join("ModrinthApp/profiles/Psychose");
+    put(&neu.join("psychose-updater.json"), &json!({"id": id}).to_string());
+    a.tick();
+    assert_eq!(text(&neu.join("options.txt")), "tasten");
+    assert_eq!((&launcher(&a, "modrinth")["default"], &launcher(&a, "prism")["used"]), (&json!(true), &json!(false)));
+}
+
+#[test]
+fn app_admin() {
+    let w = World::new("ordner");
+    let d = w.dirs();
+    prism(&d);
+    let inst = d.data.join("PrismLauncher/instances/Dev");
+    let quelle = inst.join("minecraft");
+    for f in ["create-1.jar", "sodium-1.jar"] {
+        fs::create_dir_all(quelle.join("mods")).unwrap();
+        fs::copy(w.src("mods").join(f), quelle.join("mods").join(f)).unwrap();
+    }
+    put(&quelle.join("config/a.toml"), "a = 1");
+    put(&inst.join("mmc-pack.json"), r#"{"components":[{"uid":"net.minecraft","version":"1.21.1"},{"uid":"net.neoforged","version":"21.1.211"}]}"#);
+    let (a, _) = app(&w, &d);
+    let go = |c: &str, v: Value| a.call(c, v);
+    // Ohne Schlüssel und ohne Code geht nichts
+    assert!(go("admin_status", json!({})).is_err() && go("admin_compare", json!({})).is_err());
+    assert_eq!(go("admin_unlock", json!({"code": "1234"})).unwrap()["missing"], true);
+    assert!(go("admin_create", json!({"code": "kurz"})).is_err());
+    go("admin_create", json!({"code": "lang genug"})).unwrap();
+    go("admin_lock", json!({})).unwrap();
+    for _ in 0..3 {
+        assert!(go("admin_unlock", json!({"code": "falsch"})).unwrap_err().to_string().contains("stimmt nicht"));
+    }
+    assert!(go("admin_unlock", json!({"code": "lang genug"})).unwrap_err().to_string().contains("Zu viele"));
+    let (a, _) = app(&w, &d);
+    let go = |c: &str, v: Value| a.call(c, v);
+    go("admin_unlock", json!({"code": "lang genug"})).unwrap();
+
+    // Instanz und Versionen werden selbst gefunden
+    let s = go("admin_status", json!({})).unwrap();
+    assert_eq!((Path::new(s["source"].as_str().unwrap()), &s["neoforge"]), (quelle.as_path(), &json!("21.1.211")));
+    go("admin_config", json!({"to": w.quelle().from, "token": "geheimer-zugang", "folder": w.root()})).unwrap();
+    let zugang = fs::read_to_string(d.app.join("admin/zugang.txt")).unwrap();
+    assert!(!zugang.contains("geheimer") && go("admin_status", json!({})).unwrap()["token"] == true);
+
+    // Unbekannte Mod führt zu einer Frage statt zu einem Fehler
+    fs::write(quelle.join("mods/privat-1.jar"), "privat").unwrap();
+    assert_eq!(go("admin_compare", json!({})).unwrap()["unknown"], json!(["privat-1.jar"]));
+    go("admin_rule", json!({"file": "privat-1.jar", "action": "ignore"})).unwrap();
+    assert!(go("admin_publish", json!({"version": "1.0", "notes": ""})).is_err(), "ohne Vergleich");
+    let c = go("admin_compare", json!({})).unwrap();
+    assert!(c["next"] == "1.0" && c["changes"].as_array().unwrap().len() == 3, "{c}");
+    // Zwischen Vergleich und Veröffentlichen geändert
+    fs::remove_file(quelle.join("mods/sodium-1.jar")).unwrap();
+    assert!(go("admin_publish", json!({"version": "1.0", "notes": "Los"})).unwrap_err().to_string().contains("geändert"));
+    assert!(!w.root().join("latest.json").exists());
+    go("admin_compare", json!({})).unwrap();
+    go("admin_publish", json!({"version": "1.0", "notes": "Los"})).unwrap();
+    assert_eq!(go("admin_compare", json!({})).unwrap()["unchanged"], true);
+
+    // Nur NeoForge geändert ist auch eine Änderung
+    put(&inst.join("mmc-pack.json"), r#"{"components":[{"uid":"net.minecraft","version":"1.21.1"},{"uid":"net.neoforged","version":"21.1.212"}]}"#);
+    go("admin_status", json!({})).unwrap();
+    let c = go("admin_compare", json!({})).unwrap();
+    assert_eq!((&c["next"], &c["changes"][0]["text"]), (&json!("1.1"), &json!("NeoForge 21.1.211 auf 21.1.212")));
+
+    // Mit der Einladung kann ein Spieler einrichten
+    a.tick();
+    let s = go("state", json!({})).unwrap();
+    assert_eq!(s["pack"]["changelog"][0]["notes"], "Los");
+    let invite = go("admin_status", json!({})).unwrap()["invite"].clone();
+    let w2 = World::new("ordner");
+    let (b, _) = app(&w2, &w2.dirs());
+    b.call("source", json!({"invite": invite})).unwrap();
+}
+
+/// Neustart nur, wenn NeoForge etwas schon geladen hat, das ersetzt wurde.
+#[test]
+fn neustart_nur_wenn_noetig() {
+    let w = World::new("ordner");
+    w.publish("1");
+    w.update().unwrap();
+    fs::remove_file(w.src("mods/create-1.jar")).unwrap();
+    w.jar("create-2.jar", "Create", "2");
+    w.publish("2");
+    let r = w.update().unwrap();
+    let neo = r.versions["neoforge"].clone();
+    assert!(!w.updater().needs_restart(&r, &neo) && w.updater().needs_restart(&r, "20.0"));
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    z.start_file("META-INF/services/net.neoforged.neoforgespi.earlywindow.GraphicsBootstrapper", zip::write::SimpleFileOptions::default()).unwrap();
+    let jar = z.finish().unwrap().into_inner();
+    let path = r.added.iter().find(|p| p.contains("create-2")).unwrap();
+    fs::write(w.dir(path), jar).unwrap();
+    assert!(w.updater().needs_restart(&r, &neo));
+    let r = w.update().unwrap();
+    assert!(r.current && !w.updater().needs_restart(&r, "20.0"));
+}
+
+/// Minecraft stürzt ab: Ursache finden, Bericht zeigen, senden, beim Admin lesen und abhaken.
+#[test]
+fn absturz_und_bericht() {
+    let w = World::new("server");
+    w.publish("1");
+    let d = w.dirs();
+    put(&d.data.join("ModrinthApp/app.db"), "");
+    let inst = d.data.join("ModrinthApp/profiles/Psychose");
+    let (a, ev) = app(&w, &d);
+    a.call("source", einladung(&w)).unwrap();
+    a.call("setup", json!({"ids": [launcher(&a, "modrinth")["id"]]})).unwrap();
+    let id = a.call("state", json!({})).unwrap()["pending"][0]["id"].clone();
+    put(&inst.join("psychose-updater.json"), &json!({"id": id}).to_string());
+    a.tick();
+    a.tick(); // merkt sich den Stand vor dem Spielen
+    assert_eq!(a.call("state", json!({})).unwrap()["problems"], json!([]));
+
+    // Der Spieler hat eine eigene Mod, die abstürzt. Eine Datei des Packs fehlt außerdem.
+    fs::write(inst.join("mods/meine.jar"), w.mod_jar("", "", "meine", "1")).unwrap();
+    fs::remove_file(inst.join("mods/create-1.jar")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let user = d.home.join("geheim");
+    put(&inst.join("crash-reports/crash-1.txt"), &format!("---- Minecraft Crash Report ----\nDescription: Rendering\n{}\n--accessToken abcdef\n\tat TRANSFORMER/meine@1/x.Y.z(Y.java:2)\n", user.display()));
+    a.tick();
+    let p = a.call("state", json!({})).unwrap()["problems"][0].clone();
+    assert!(p["source"] == "minecraft" && p["fix"] == json!({"do": "disable", "path": "mods/meine.jar"}), "{p}");
+    assert!(inst.join("mods/create-1.jar").exists() && p["help"].as_str().unwrap().contains("1 beschädigte"));
+    assert!(ev.lock().unwrap().iter().any(|e| matches!(e, Event::Notice { title, .. } if title == "Minecraft ist abgestürzt")));
+
+    let t = a.call("report", json!({"id": p["id"], "name": "Mia", "note": "beim Fliegen"})).unwrap()["text"].as_str().unwrap().to_string();
+    for x in ["Von: Mia", "beim Fliegen", "Eigene Mods: meine.jar", "Version des Packs: 1", "TRANSFORMER/meine"] {
+        assert!(t.contains(x), "{x} fehlt: {t}");
+    }
+    assert!(!t.contains("abcdef") && !t.contains(d.home.to_str().unwrap()), "{t}");
+    assert_eq!(a.call("report", json!({"id": p["id"], "text": t})).unwrap()["sent"], true);
+    assert_eq!(a.call("state", json!({})).unwrap()["problems"][0]["sent"], true);
+
+    // Öffentlich ist davon nichts
+    let base = w.quelle().from;
+    let get = |u: String, auth: &str| psychose::http::send(psychose::http::Method::Get, &u, &[("authorization", auth)], &[]).unwrap().0;
+    let file = fs::read_dir(w.root().join("berichte")).unwrap().next().unwrap().unwrap().file_name().into_string().unwrap();
+    assert_eq!(get(format!("{base}/berichte"), "Bearer falsch"), 401);
+    assert_eq!(get(format!("{base}/berichte/{}", file.trim_end_matches(".txt")), ""), 401);
+    assert_ne!(get(format!("{base}/berichte/../latest.json"), &format!("Bearer {TOKEN}")), 500);
+    a.call("admin_create", json!({"code": "lang genug"})).unwrap();
+    a.call("admin_config", json!({"to": base, "token": TOKEN})).unwrap();
+    let l = a.call("admin_reports", json!({})).unwrap()["list"][0].clone();
+    assert_eq!((&l["title"], &l["from"]), (&json!("Minecraft ist abgestürzt"), &json!("Mia")));
+    assert!(a.call("admin_report", json!({"id": l["id"]})).unwrap()["text"].as_str().unwrap().contains("beim Fliegen"));
+    a.call("admin_report_done", json!({"id": l["id"]})).unwrap();
+    assert_eq!(a.call("admin_reports", json!({})).unwrap()["list"], json!([]));
+
+    a.call("problem_fix", json!({"id": p["id"]})).unwrap();
+    assert!(inst.join("mods/meine.jar.disabled").exists() && a.call("state", json!({})).unwrap()["problems"] == json!([]));
+}
+
+/// Ohne Server gibt es den Bericht als Datei. Fehler verschwinden, sobald es wieder klappt.
+#[test]
+fn fehler_erklaeren_und_vergessen() {
+    let w = World::new("ordner");
+    w.publish("1");
+    let d = w.dirs();
+    prism(&d);
+    let (a, _) = app(&w, &d);
+    a.call("source", einladung(&w)).unwrap();
+    a.call("setup", json!({"ids": [launcher(&a, "prism")["id"]]})).unwrap();
+    let dir = PathBuf::from(launcher(&a, "prism")["dir"].as_str().unwrap());
+    // Ein Ordner blockiert den Namen der neuen Mod
+    w.jar("neu-1.jar", "Neu", "neu");
+    w.publish("2");
+    fs::create_dir_all(dir.join("mods/neu-1.jar")).unwrap();
+    a.refresh();
+    let p = a.call("state", json!({})).unwrap()["problems"].clone();
+    assert!(p.as_array().unwrap().len() == 1 && p[0]["detail"].as_str().unwrap().contains("keine normale Datei"), "{p}");
+    a.refresh(); // dasselbe Problem nicht doppelt
+    let h = a.call("history", json!({})).unwrap();
+    assert_eq!(h.as_array().unwrap().iter().filter(|e| e["error"] == true).count(), 1);
+    fs::remove_dir(dir.join("mods/neu-1.jar")).unwrap();
+    a.refresh();
+    assert_eq!((a.call("state", json!({})).unwrap()["problems"].clone(), launcher(&a, "prism")["version"].clone()), (json!([]), json!("2")));
+
+    a.call("ui_error", json!({"text": "x is undefined"})).unwrap();
+    let p = a.call("state", json!({})).unwrap()["problems"][0].clone();
+    fs::rename(w.root(), w.root().with_extension("weg")).unwrap();
+    fs::write(w.root(), "").unwrap(); // der Server kann nichts speichern
+    let r = a.call("report", json!({"id": p["id"], "text": "Bericht"})).unwrap();
+    assert!(r["sent"] == false && text(Path::new(r["file"].as_str().unwrap())) == "Bericht", "{r}");
+}
+
+/// Hinweis nur bei Mods, die Client und Server brauchen. Gesperrt wird nichts.
+#[test]
+fn version_passt_zum_server() {
+    use psychose::gameserver::{Running, announce};
+    let w = World::new("server");
+    w.publish("1");
+    let d = w.dirs();
+    prism(&d);
+    let (a, ev) = app(&w, &d);
+    a.call("source", einladung(&w)).unwrap();
+    a.call("setup", json!({"ids": [launcher(&a, "prism")["id"]]})).unwrap();
+    let base = w.quelle().from;
+    let wrong = || launcher(&a, "prism")["mismatch"].as_str().unwrap_or("").to_string();
+    let server = Updater { dir: w.tmp.path().join("mc"), side: Side::Server, ..w.updater() };
+    fs::create_dir_all(&server.dir).unwrap();
+    let restart = || {
+        server.update(&w.at, &BTreeMap::new(), false, &|_| {}).unwrap();
+        let s = server.state().unwrap().unwrap();
+        let run = Running { version: s.version, sequence: s.sequence, mods: s.shared };
+        assert!(announce(&base, "falsch", &run).is_err());
+        announce(&base, TOKEN, &run).unwrap();
+    };
+    a.refresh();
+    assert_eq!(wrong(), "", "ohne Meldung gilt die neueste Version");
+    restart();
+
+    // Nur eine Config ist neu: kein Hinweis, obwohl der Server noch Version 1 hat
+    put(&w.src("config/neu.toml"), "a = 1");
+    w.publish("2");
+    a.refresh();
+    assert_eq!((&launcher(&a, "prism")["version"], wrong().as_str()), (&json!("2"), ""));
+
+    // Eine gemeinsame Mod ist neu: Hinweis mit Namen, nur eine Benachrichtigung
+    fs::remove_file(w.src("mods/create-1.jar")).unwrap();
+    w.jar("create-2.jar", "Create", "2");
+    w.publish("3");
+    a.refresh();
+    a.refresh();
+    let t = wrong();
+    assert!(t.contains("Create (du 2, Server 1)") && t.contains("Einzelspieler geht") && t.contains("Der Server braucht"), "{t}");
+    assert_eq!(ev.lock().unwrap().iter().filter(|e| matches!(e, Event::Notice { title, .. } if title.contains("passen nicht"))).count(), 1);
+    restart();
+    a.refresh();
+    assert_eq!(wrong(), "");
+
+    // Der Spieler geht zurück
+    a.call("rollback", json!({})).unwrap();
+    a.refresh();
+    assert!(wrong().contains("Mit dem Update passt es wieder"), "{}", wrong());
+    a.call("repair", json!({})).unwrap();
+    assert_eq!(wrong(), "");
+}
+
+/// Server aus den Regeln: steht nach der ersten Einrichtung in der Serverliste, Status kommt direkt vom Server.
+#[test]
+fn server_eingetragen_und_status() {
+    use psychose::status::ask;
+    use std::io::{Read, Write};
+    let mc = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = mc.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        for s in mc.incoming() {
+            let mut s = s.unwrap();
+            let mut b = [0; 64];
+            // Handshake mit Status-Anfrage, wie ihn 1.21.1 schickt
+            let n = s.read(&mut b).unwrap();
+            assert_eq!((b[1], &b[n - 3..n]), (0, &[1, 1, 0][..]));
+            let text = r#"{"version":{"name":"1.21.1"},"players":{"max":20,"online":2,"sample":[{"name":"Mia"},{"name":""}]}}"#;
+            let body = [&[0, text.len() as u8][..], text.as_bytes()].concat();
+            s.write_all(&[&[body.len() as u8][..], &body].concat()).unwrap();
+        }
+    });
+    let mut w = World::new("server");
+    w.game.address = at.clone();
+    w.game.restarts = vec!["04:00".into(), "16:00".into()];
+    w.publish("1");
+    let d = w.dirs();
+    prism(&d);
+    let (a, _) = app(&w, &d);
+    a.call("source", einladung(&w)).unwrap();
+    a.call("setup", json!({"ids": [launcher(&a, "prism")["id"]]})).unwrap();
+    let list = Path::new(launcher(&a, "prism")["dir"].as_str().unwrap()).join("servers.dat");
+    let has = |s: &str| fs::read(&list).unwrap().windows(s.len()).any(|x| x == s.as_bytes());
+    assert!(has(&at) && has("Psychose"));
+    let s = a.call("server", json!({})).unwrap();
+    assert_eq!((&s["status"]["online"], &s["status"]["names"], &s["restarts"][1]), (&json!(2), &json!(["Mia"]), &json!("16:00")));
+
+    // Neue Adresse ersetzt die alte. Gelöscht vom Spieler bleibt gelöscht.
+    w.game.address = "neu.example.de".into();
+    let p = w.publish("2");
+    assert!(p.changes.iter().any(|c| c.text == "Serveradresse: neu.example.de"));
+    a.refresh();
+    assert!(has("neu.example.de") && !has(&at));
+    fs::remove_file(&list).unwrap();
+    w.jar("neu-1.jar", "Neu", "1");
+    w.publish("3");
+    a.refresh();
+    assert!(!list.exists());
+    let tot = ask("127.0.0.1:1", std::time::Duration::from_secs(1));
+    assert!(tot.is_err() && ask("böse adresse", std::time::Duration::from_secs(1)).is_err());
+}

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Psychose Updater</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand"><span class="glyph" id="brand"></span><span><b>Psychose</b><small>Season 4</small></span></div>
+    <nav id="nav" aria-label="Bereiche"></nav>
+    <button class="btn leave" data-act="leave" hidden>Admin beenden</button>
+    <button id="status" aria-live="off"><span class="dot"></span><span class="grow"><b></b><small></small></span><span class="bar"><i></i></span></button>
+  </aside>
+  <main id="main" tabindex="-1"></main>
+</div>
+<div id="toasts"></div>
+<div id="live" class="sr" aria-live="polite"></div>
+<script src="demo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
