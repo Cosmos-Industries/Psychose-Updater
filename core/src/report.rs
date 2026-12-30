@@ -1,5 +1,5 @@
 //! Fehlerbericht für den Admin: ein lesbarer Text ohne Zugangsdaten und Benutzernamen.
-use crate::{history, http, launchers::Dirs, problem::{Problem, excerpt}, setup::updater};
+use crate::{history, http, launchers::{Dirs, Install}, problem::{Problem, excerpt}, setup::updater};
 use anyhow::{Result, bail};
 use std::{fmt::Write, fs, path::Path};
 
@@ -89,6 +89,35 @@ pub fn build(dirs: &Dirs, p: &Problem, name: &str, note: &str) -> String {
         t.truncate(n);
     }
     t
+}
+
+/// Kategorien für Feedback. Der Admin kann in der Liste danach filtern.
+pub const TOPICS: [&str; 5] = ["Server", "Modpack", "Updater", "Launcher", "Sonstiges"];
+
+/// Wunsch, Lob oder Problem, das der Spieler selbst schreibt. Nur bei einem Problem gehen technische Angaben mit.
+pub fn feedback(dirs: &Dirs, topic: &str, kind: &str, i: Option<&Install>, name: &str, note: &str, log: bool) -> Result<String> {
+    if !TOPICS.contains(&topic) {
+        bail!("Unbekannte Kategorie");
+    }
+    let title = match kind {
+        "wish" => "Wunsch",
+        "praise" => "Lob",
+        "problem" => "Problem",
+        _ => bail!("Unbekannte Art von Feedback"),
+    };
+    let first: String = note.trim().lines().next().unwrap_or_default().chars().take(60).collect();
+    let title = format!("{topic}, {title}: {first}");
+    if kind == "problem" {
+        let mut p = Problem { title, ..Default::default() };
+        if let Some(i) = i {
+            (p.launcher, p.dir) = (i.launcher.name().into(), i.dir.clone());
+            p.log = Some(i.dir.join("logs/latest.log")).filter(|l| log && l.is_file());
+        }
+        return Ok(build(dirs, &p, name, note));
+    }
+    let from = if name.trim().is_empty() { String::new() } else { format!("Von: {}\n", name.trim()) };
+    let user = std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_default();
+    Ok(clean(&format!("{title}\n\n{from}Nachricht: {}\n", note.trim()), &dirs.home, &user))
 }
 
 /// Schickt den Bericht an den Server des Admins. `false`: Dort nimmt niemand Berichte an.

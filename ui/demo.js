@@ -32,6 +32,7 @@ function demoApi(){
     last="";emit({type:"changed"});
     if(s==="update"){launchers.filter(l=>l.used).forEach(l=>l.version="4.1");await job("Version 4.2 wird installiert",["Lese Modliste von Version 4.2","Vergleiche mit deinen Dateien","Lade Create, 1 von 3","Lade Create Aeronautics, 2 von 3","Lade Create Propulsion Simulated, 3 von 3","Ersetze Create, 1 von 4","Installiere Create Propulsion Simulated, 3 von 4","Entferne Bossesrise, 4 von 4","Fertig"]);
       launchers.filter(l=>l.used).forEach(l=>l.version="4.2");entry("Prism Launcher","Version 4.2 installiert",log[0].changes.map(c=>c.text));emit({type:"changed"});emit({type:"notice",title:"Psychose ist auf Version 4.2",text:"Aktualisiert in 2 Launchern. 4 Änderungen."})}};
+  let appInfo=null;
   const game={name:"Psychose",address:"mc.tgi.example",restarts:["04:00","16:00"],zone:"Europe/Berlin"};
   const C={
     server:async()=>{await wait(200);return st.pack?{...game,status:st.offline?null:{online:3,max:20,names:["Mia","Jonas","Lea"],version:"1.21.1",ping:24}}:null},
@@ -52,17 +53,19 @@ function demoApi(){
     settings:a=>{Object.assign(st.settings,a)},ui_error:a=>{console.error(a.text)},problem_fix:()=>{st.problems=[];entry("Prism Launcher","Eigene Mod ausgeschaltet",["mods/minimap-plus-2.1.jar.disabled"])},problem_dismiss:()=>{st.problems=[]},
     report:async a=>{if(!a.text)return {text:`Minecraft ist abgestürzt\n\nVon: ${a.name||""}\nNachricht: ${a.note||""}\nUrsache: ${crash().cause}\nVersion des Packs: 4.2\nEigene Mods: minimap-plus-2.1.jar\n\n=== crash-2026-12-30.txt ===\n---- Minecraft Crash Report ----\nDescription: Rendering overlay\n…`};await wait(600);st.problems[0].sent=true;return {sent:true}},
     admin_unlock:async a=>{await wait(300);if(a.code!=="1234")throw "Der Code stimmt nicht";open=true;return {}},admin_lock:()=>{open=false},
+    feedback:async a=>{if(!a.text)return {text:`${a.topic}, ${{wish:"Wunsch",praise:"Lob",problem:"Problem"}[a.kind]}: ${a.note.split("\n")[0].slice(0,60)}\n\n${a.name?`Von: ${a.name}\n`:""}Nachricht: ${a.note}\n${a.log?"\n=== latest.log ===\n…\n":""}`};await wait(500);return {sent:true}},
+    admin_app:()=>appInfo, admin_app_publish:async()=>{await wait(500);appInfo={version:"0.2.0",links:{windows:"https://pack.tgi.example/app/Psychose-Updater-0.2.0-setup.exe"}};return {version:"0.2.0"}},
     admin_status:()=>({...config,sources:[{name:"Psychose Dev",launcher:"Prism Launcher",dir:"C:\\Prism\\instances\\Psychose Dev\\minecraft",mods:142}],folder:null,game,...V,reports:"https://pack.tgi.example/psychose",include:["config"],exclude:["*.bak"],invite:"github:tgi/psychose-pack#k3Jx…=",server:"psychose update --side server --dir /srv/psychose --from github:tgi/psychose-pack --key k3Jx…=",key_file:"C:\\Users\\Admin\\AppData\\Roaming\\psychose-updater\\admin\\admin.key.json"}),
-    admin_config:a=>{Object.assign(config,a.to?{to:a.to}:{},a.source?{source:a.source}:{})},
+    admin_config:a=>{if(a.discord)config.discord=true;if(a.discord_off)config.discord=false;Object.assign(config,a.to?{to:a.to}:{},a.source?{source:a.source}:{})},
     admin_compare:async()=>{await job("Instanz wird verglichen",["Verbinde mit dem Speicherort","Lese Mods, 142 von 142","Suche Mods bei Modrinth"]);if(published)return {unchanged:true};if(left)return {unknown:["tgi-extras-1.4.jar"]};
       return {previous:"4.2",next:"4.3",files:9,bytes:2.4e6,warnings:[],changes:[["add","Create Deco 2.1.1"],["change","Jade 15.9 auf 15.10"],["change","3 Configs"],["remove","Tectonic"]].map(([kind,text])=>({kind,text}))}},
     admin_rule:()=>{left=0},admin_category:()=>{},admin_add:a=>({added:a.files}),
     admin_publish:async a=>{await job(`Version ${a.version} wird veröffentlicht`,["Lade pack.toml hoch, 1 von 9","Lade psychose.json hoch, 9 von 9"]);published=true;st.pack.version=a.version;return {version:a.version}},
-    admin_reports:()=>({list:open?[{id:"a1",time:now()-3600,title:"Minecraft ist abgestürzt",from:"Mia",cause:"Der Absturz kommt wahrscheinlich aus der Mod create."}]:[]}),admin_report:()=>({text:"Minecraft ist abgestürzt\n\nVon: Mia\nNachricht: beim Fliegen mit dem Luftschiff\n…"}),admin_report_done:()=>{C.admin_reports=()=>({list:[]})}
+    admin_reports:()=>({list:open?[{id:"b2",time:now()-7200,title:"Server, Wunsch: Bitte ein Spawn-Portal",from:"Jonas",cause:""},{id:"c3",time:now()-9000,title:"Modpack, Lob: Die Luftschiffe sind super",from:"Lea",cause:""},{id:"a1",time:now()-3600,title:"Minecraft ist abgestürzt",from:"Mia",cause:"Der Absturz kommt wahrscheinlich aus der Mod create."}]:[]}),admin_report:()=>({text:"Minecraft ist abgestürzt\n\nVon: Mia\nNachricht: beim Fliegen mit dem Luftschiff\n…"}),admin_report_done:()=>{C.admin_reports=()=>({list:[]})}
   };
   addEventListener("DOMContentLoaded",()=>{
     const l=document.createElement("label");l.className="demo";l.innerHTML=`Vorschau mit Beispieldaten<select id="demo" aria-label="Zustand der Vorschau"><option value="invite">Erster Start</option><option value="setup">Launcher wählen</option><option value="update">Update kommt an</option><option value="ready">Alles aktuell</option><option value="waiting">Minecraft läuft</option><option value="mismatch">Passt nicht zum Server</option><option value="offline">Offline</option><option value="crash">Absturz</option></select>`;
     document.querySelector(".side").append(l);l.querySelector("select").onchange=e=>scene(e.target.value)});
   return {demo:true,call:async(n,a={})=>{if(!C[n])throw `Unbekannter Befehl ${n}`;const r=await C[n](a);if(!/^(state|server|history|mods|report|admin_(status|reports?|unlock|lock))$/.test(n))setTimeout(()=>emit({type:"changed"}));return r},
-    pick:async w=>w==="jar"?["C:\\Downloads\\meine-mod-1.0.jar"]:w==="folder"?["C:\\Spiele\\Psychose"]:["C:\\admin.key.json"],show:async()=>{},listen:f=>fns.push(f),drop:()=>{}};
+    pick:async w=>w==="app"?["C:\\Downloads\\Psychose Updater_0.2.0_x64-setup.exe"]:w==="jar"?["C:\\Downloads\\meine-mod-1.0.jar"]:w==="folder"?["C:\\Spiele\\Psychose"]:["C:\\admin.key.json"],show:async()=>{},updateApp:async()=>{},listen:f=>fns.push(f),drop:()=>{}};
 }

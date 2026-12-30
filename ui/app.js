@@ -11,6 +11,7 @@ const api=T?{
   call:(name,args={})=>T.core.invoke("api",{name,args}),
   pick:what=>T.core.invoke("pick",{what}),
   show:(path,open=false)=>T.core.invoke("show",{path,open}),
+  updateApp:()=>T.core.invoke("update_app"),
   listen:f=>T.event.listen("psychose",e=>f(e.payload)),
   drop:f=>{for(const [n,k] of [["enter","over"],["leave","out"],["drop","drop"]])T.event.listen(`tauri://drag-${n}`,e=>f(k,e.payload?.paths??[]))}
 }:demoApi();
@@ -19,7 +20,7 @@ const store=(k,v)=>{try{if(v===undefined)return JSON.parse(localStorage.getItem(
 /* D ist der letzte Stand des Updaters, S nur das, was der Nutzer gerade in der Anzeige macht. */
 let D=null;
 const S={role:"player",view:"home",picked:null,theme:"kupfer",mode:"system",q:"",side:"all",cat:"Alle",sort:"cat",naming:false,
-  mods:[],history:[],myCats:store("kategorien")||{},extraCats:store("eigene-kategorien")||[],admin:null,cmp:null,cmpErr:"",reports:null,server:null,notes:"",version:"",invite:"",inviteErr:""};
+  mods:[],history:[],myCats:store("kategorien")||{},extraCats:store("eigene-kategorien")||[],admin:null,appInfo:null,cmp:null,cmpErr:"",topic:"Alle",reports:null,server:null,notes:"",version:"",invite:"",inviteErr:""};
 
 /* Aussehen: wird gespeichert, "system" folgt dem Betriebssystem */
 const dark=matchMedia("(prefers-color-scheme:dark)");
@@ -134,6 +135,9 @@ async function askServer(){
   if(asking||S.view!=="home"||document.hidden)return;asking=true;
   try{S.server=await api.call("server");if(S.view==="home")draw()}catch{/* der nächste Versuch folgt */}finally{asking=false}
 }
+const appUpdate=()=>{const a=D.app_update;if(!a)return "";
+  return a.file&&!a.failed?`<p class="note">Neue Version der App (${esc(a.version)}) ist geladen und wird installiert, sobald du das Fenster schließt. ${btn("appNow","Jetzt neu starten")}</p>`:
+    `<div class="card warn"><h2>Neue Version der App: ${esc(a.version)}</h2><p>${a.file?"Die Installation hat beim letzten Mal nicht geklappt. Versuche es noch einmal oder lade die Datei selbst.":"Diese Installation kann sich nicht selbst erneuern. Lade die Datei bitte selbst."}</p><div class="row-btn">${a.file?btn("appNow","Noch einmal versuchen",{},"main"):""}${btn("copy","Link kopieren",{text:a.url})}</div></div>`};
 const server=()=>{const l=std();return l?.mismatch?`<div class="card warn"><h2>Deine Mods passen nicht zum Server</h2><p>${esc(l.mismatch)}</p><div class="row-btn">${/Der Server braucht/.test(l.mismatch)?btn("check","Erneut prüfen"):btn("repair","Jetzt aktualisieren",{},"main")}</div></div>`:""};
 const hints=()=>used().filter(l=>l.hint).map(l=>`<div class="card"><h2>${esc(l.name)} braucht kurz dich</h2><p>${esc(l.hint)}</p><div class="row-btn">${btn("open",`${l.name} öffnen`,{kind:l.kind})}</div></div>`).join("");
 const pending=()=>D.pending.map(p=>`<div class="card"><h2>Noch ein Schritt im ${esc(p.name)}</h2><p>Wähle dort „Importieren“ und dann diese Datei. Sobald das geschehen ist, macht der Updater von selbst weiter${p.moving?" und schließt den Umzug ab":""}.</p>
@@ -159,7 +163,7 @@ const PAGE={
     const top=D.waiting?hero("Update wartet auf Spielende",`Version ${esc(D.waiting)} wird installiert, sobald du Minecraft schließt.`,""):
       D.offline?hero("Du kannst spielen",`Version ${v} ist installiert. ${esc(D.offline)}`,play+btn("check","Erneut prüfen")):
       hero("Bereit zum Spielen",`Version ${v} ist installiert und startet im ${esc(s.name)}. ${s.skipped?"Du bist zurückgegangen, das nächste Update kommt wieder automatisch.":"Updates kommen automatisch."}`,play);
-    return top+gameServer()+server()+problems()+hints()+pending()+(r?`<section class="sec"><h2>Zuletzt geändert</h2>${release(r)}</section>`:"");
+    return top+appUpdate()+gameServer()+server()+problems()+hints()+pending()+(r?`<section class="sec"><h2>Zuletzt geändert</h2>${release(r)}</section>`:"");
   },
   mods:()=>`<div class="head"><div><h1>Mods</h1><p class="sub">${S.role==="admin"?"Kategorien gelten für alle Spieler, ab der nächsten Veröffentlichung.":"Mods aus dem Pack bleiben automatisch aktuell. Eigene Mods fasst der Updater nie an."}</p></div></div>
     <div class="tools"><input type="search" id="q" placeholder="Mods suchen" aria-label="Mods suchen" value="${esc(S.q)}">${seg("side",[["all","Alle"],["client","Client"],["server","Server"]])}
@@ -177,7 +181,7 @@ const PAGE={
     return `<div class="head"><h1>Einstellungen</h1></div><section><h2 style="margin-bottom:.75rem">Aussehen</h2>${themes()}</section>
     <section class="sec"><h2>Launcher</h2>${manageLaunchers()}<p class="small soft" style="margin-top:.6rem">Mods werden nur einmal geladen und überall aktuell gehalten. Welten gehören zum jeweiligen Launcher.</p><div class="row-btn">${btn("adopt","Eigenen Ordner hinzufügen")}</div></section>
     <section class="sec"><h2>Updates</h2><div class="list">${sw("background","Im Hintergrund aktuell halten","Startet mit dem Computer und prüft alle 30 Minuten. Ausgeschaltet beendet sich die App beim Schließen, dann wird vor jedem Spielstart geprüft.")}${sw("notify","Benachrichtigen","Nach jedem Update und wenn etwas nicht klappt.")}</div></section>
-    <section class="sec"><h2>Hilfe</h2><div class="list"><div class="item"><span class="grow"><h3>Dateien reparieren</h3><p>Prüft alle Dateien des Packs und lädt beschädigte neu.</p></span>${btn("repair","Reparieren")}</div>
+    <section class="sec"><h2>Hilfe</h2><div class="list"><div class="item"><span class="grow"><h3>Feedback geben</h3><p>Ein Wunsch, ein Lob oder etwas, das nicht klappt. Geht direkt an den Admin.</p></span>${btn("feedback","Schreiben")}</div><div class="item"><span class="grow"><h3>Dateien reparieren</h3><p>Prüft alle Dateien des Packs und lädt beschädigte neu.</p></span>${btn("repair","Reparieren")}</div>
     ${back||prev?`<div class="item"><span class="grow"><h3>Vorherige Version</h3><p>${back?`Version ${esc(std().version)} bleibt, bis eine neuere erscheint.`:`Zurück zu ${esc(prev)}. Auf den Server kommst du damit vielleicht nicht.`}</p></span>${back?btn("repair","Neueste Version"):btn("rollback",`Zurück zu ${prev}`)}</div>`:""}
     <div class="item"><span class="grow"><h3>Modpack</h3><p class="mono">${esc(D.source)}</p></span>${btn("source","Ändern")}</div></div></section><button class="ver" data-act="ver">Psychose Updater ${esc(D.app)}</button>`},
   publish(){
@@ -200,9 +204,9 @@ const PAGE={
   },
   reports(){
     const r=S.reports;if(!r)return `<p class="empty">Lädt</p>`;
-    return `<div class="head"><div><h1>Berichte</h1><p class="sub">Fehlerberichte, die Spieler dir geschickt haben. Zugangsdaten und Benutzernamen sind schon entfernt.</p></div></div>`+
+    return `<div class="head"><div><h1>Berichte</h1><p class="sub">Feedback und Fehlerberichte, die Spieler dir geschickt haben. Zugangsdaten und Benutzernamen sind schon entfernt.</p></div></div>`+
       (r.err?`<p class="note">${esc(r.err)}</p>`:r.off?`<p class="note">Berichte kommen an, sobald es einen Server mit „psychose serve“ gibt. Trage ihn unter Speicherort ein. Bis dahin bekommen Spieler eine Datei, die sie dir selbst schicken können.</p>`:
-      r.list.length?`<div class="list">${r.list.map(x=>`<div class="item"><span class="grow"><h3>${esc(x.title)}</h3><p>${esc([x.from,when(x.time),x.cause].filter(Boolean).join(", "))}</p></span><span class="acts">${btn("readReport","Ansehen",{id:x.id})}${btn("doneReport","Erledigt",{id:x.id})}</span></div>`).join("")}</div>`:`<p class="empty">Keine offenen Berichte.</p>`);
+      r.list.length?topics(r.list)+`<div class="list">${r.list.filter(x=>S.topic==="Alle"||topicOf(x)===S.topic).map(x=>`<div class="item"><span class="grow"><h3>${esc(x.title)}</h3><p>${esc([x.from,when(x.time),x.cause].filter(Boolean).join(", "))}</p></span><span class="acts">${btn("readReport","Ansehen",{id:x.id})}${btn("doneReport","Erledigt",{id:x.id})}</span></div>`).join("")}</div>`:`<p class="empty">Keine offenen Berichte.</p>`);
   },
   place(){
     const a=S.admin;if(!a)return `<p class="empty">Lädt</p>`;
@@ -221,7 +225,10 @@ const PAGE={
     ${field("game.restarts","Tägliche Neustarts",`Uhrzeiten mit Komma, zum Beispiel 04:00, 16:00. Zeitzone: ${esc(zone(a))}`,a.game.restarts.join(", "))}</div><p class="small soft" style="margin-top:.6rem">Gilt ab der nächsten Veröffentlichung.</p></section>
     <section class="sec"><h2>Fehlerberichte</h2><div class="list">${field("reports","Server für Berichte","Nur nötig, wenn das Pack bei GitHub liegt. Gilt ab der nächsten Veröffentlichung.",a.reports||"")}
     ${field("reports_token","Zugang dafür","","",`type="password"`)}</div></section>
+    <section class="sec"><h2>Discord</h2><div class="list">${field("discord","Webhook",a.discord?"Ist gespeichert. Jede neue Version wird dort gemeldet.":"Meldet jede neue Version in eurem Kanal. In Discord unter Kanal bearbeiten, Integrationen.","",`type="password" placeholder="${a.discord?"Unverändert":""}"`)}</div>${a.discord?`<div class="row-btn">${btn("discordOff","Discord abschalten").replace("<button","<button type=\"button\"")}</div>`:""}</section>
     <div class="row-btn"><button class="btn main">Speichern</button></div></form>
+    <section class="sec"><h2>App für die Spieler</h2><div class="list"><div class="item"><span class="grow"><h3>${S.appInfo?.version?`Version ${esc(S.appInfo.version)} ist verteilt`:"Noch keine Version verteilt"}</h3><p>Wähle die Dateien „-setup.exe“ und „.AppImage“ vom Build. Installierte Apps erneuern sich danach von selbst.</p></span>${btn("appPublish","Dateien wählen")}</div>
+    ${Object.entries(S.appInfo?.links||{}).map(([os,u])=>copy(u,os==="windows"?"Download für Windows":"Download für Linux","Zum Weitergeben an neue Spieler.")).join("")}</div></section>
     <p class="note"><b>Schlüssel sichern.</b> Ohne diese Datei und deinen Code kann niemand mehr Updates veröffentlichen: <span class="mono">${esc(a.key_file)}</span></p><div class="row-btn">${btn("show","Schlüssel zeigen",{path:a.key_file})}</div>`;
   }
 };
@@ -320,13 +327,32 @@ async function reportDialog(id){
     <details><summary>Genau das wird gesendet</summary><textarea class="mono small" id="preview" readonly aria-label="Inhalt des Berichts"></textarea></details>
     <p class="small soft">Zugangsdaten, dein Benutzername und IP-Adressen sind entfernt.</p><p class="remove" role="alert" id="rerr"></p>
     <div class="row-btn">${CLOSE}<button class="btn main">Senden</button></div></form>`,"Fehler melden");
-  const f=$("form",d),build=async()=>$("#preview",d).value=(await api.call("report",{id,name:f.name.value,note:f.note.value})).text;
-  let t=0;f.oninput=()=>{clearTimeout(t);t=setTimeout(()=>build().catch(()=>{}),350)};
+  sender(d,f=>["report",{id,name:f.name.value,note:f.note.value}],{id},"Bericht gesendet","Danke, der Admin kann jetzt nachsehen.");
+}
+/* Feedback beginnt mit seiner Kategorie, alles andere sind Fehlerberichte */
+const topicOf=x=>TOPICS.find(t=>x.title.startsWith(`${t}, `))||"Fehler";
+const topics=l=>{const have=["Alle",...new Set(l.map(topicOf))];if(!have.includes(S.topic))S.topic="Alle";
+  return have.length<3?"":`<div class="chips">${have.map(t=>`<button class="chip" data-topic="${t}" aria-pressed="${S.topic===t}">${t}</button>`).join("")}</div>`};
+const TOPICS=["Server","Modpack","Updater","Launcher","Sonstiges"];
+const KINDS=[["wish","Wunsch"],["praise","Lob"],["problem","Problem"]];
+function feedbackDialog(){
+  const d=dialog(`<form><h2>Feedback geben</h2><label class="stack">Worum geht es?<select name="topic">${TOPICS.map(t=>`<option>${t}</option>`).join("")}</select></label><fieldset class="kinds"><legend class="sr">Art</legend>${KINDS.map(([v,n],i)=>`<label><input type="radio" name="kind" value="${v}" ${i?"":"checked"}>${n}</label>`).join("")}</fieldset>
+    <label class="stack">Deine Nachricht<textarea name="note" maxlength="2000" required></textarea></label>
+    <label class="stack">Dein Name (freiwillig)<input type="text" name="name" maxlength="40" value="${esc(store("name")||"")}"></label>
+    <label id="flog" hidden><input type="checkbox" name="log"> Log von Minecraft mitschicken, das hilft beim Suchen</label>
+    <details><summary>Genau das wird gesendet</summary><textarea class="mono small" id="preview" readonly aria-label="Inhalt der Nachricht"></textarea></details>
+    <p class="remove" role="alert" id="rerr"></p><div class="row-btn">${CLOSE}<button class="btn main">Senden</button></div></form>`,"Feedback geben");
+  sender(d,f=>{const kind=f.kind.value;$("#flog",d).hidden=kind!=="problem";return ["feedback",{topic:f.topic.value,kind,name:f.name.value,note:f.note.value,log:f.log.checked}]},{},"Feedback gesendet","Danke, der Admin hat deine Nachricht.");
+}
+/* Vorschau halten und genau diesen Text senden */
+function sender(d,ask,extra,title,thanks){
+  const f=$("form",d),build=async()=>{const [cmd,a]=ask(f);return $("#preview",d).value=(await api.call(cmd,a)).text};
+  let t=0;f.oninput=()=>{ask(f);clearTimeout(t);t=setTimeout(()=>build().catch(()=>{}),350)};
   f.onsubmit=async e=>{e.preventDefault();const b=$(".main",f);b.disabled=true;b.textContent="Wird gesendet";clearTimeout(t);store("name",f.name.value);
     try{
-      const r=await api.call("report",{id,text:await build()});
-      if(r.sent){d.close();toast("Bericht gesendet","Danke, der Admin kann jetzt nachsehen.")}
-      else{d.innerHTML=`<h2>Bericht liegt bereit</h2><p>${esc(r.why)} Schick dem Admin bitte diese Datei, zum Beispiel über Discord.</p><p class="small mono">${esc(r.file)}</p><div class="row-btn"><button class="btn" data-close>Schließen</button><button class="btn main" id="rshow">Datei zeigen</button></div>`;$("#rshow",d).onclick=()=>api.show(r.file).catch(fail)}
+      const text=await build(),[cmd,a]=ask(f),r=await api.call(cmd,{...a,...extra,text});
+      if(r.sent){d.close();toast(title,thanks)}
+      else{d.innerHTML=`<h2>Nachricht liegt bereit</h2><p>${esc(r.why)} Schick dem Admin bitte diese Datei, zum Beispiel über Discord.</p><p class="small mono">${esc(r.file)}</p><div class="row-btn"><button class="btn" data-close>Schließen</button><button class="btn main" id="rshow">Datei zeigen</button></div>`;$("#rshow",d).onclick=()=>api.show(r.file).catch(fail)}
       refresh();
     }catch(x){$("#rerr",d).textContent=msg(x);b.disabled=false;b.textContent="Senden"}};
   build().catch(x=>$("#rerr",d).textContent=msg(x));
@@ -369,6 +395,7 @@ async function adminLoad(compare){
   try{
     S.admin=await api.call("admin_status");draw();
     api.call("admin_reports").then(r=>S.reports=r,e=>S.reports={err:msg(e)}).then(()=>S.role==="admin"&&draw());
+    api.call("admin_app").then(r=>S.appInfo=r,()=>{}).then(()=>S.role==="admin"&&draw());
     if(compare&&S.admin.source&&S.admin.to&&(S.admin.token||S.admin.folder))await runCompare();
   }catch(e){fail(e)}
 }
@@ -405,8 +432,11 @@ const ACT={
     if(action!=="url"){await api.call("admin_rule",{file,action});return runCompare()}
     const d=dialog(`<form><h2>Link zu ${esc(file)}</h2><p class="soft">Direkter Download-Link, der bei allen Spielern funktioniert.</p><input type="text" name="url" class="wide" aria-label="Link" placeholder="https://…"><p class="remove small" role="alert"></p><div class="row-btn">${CLOSE}<button class="btn main">Übernehmen</button></div></form>`,"Link");
     $("form",d).onsubmit=async e=>{e.preventDefault();try{await api.call("admin_rule",{file,action,url:e.target.url.value.trim()});d.close();runCompare()}catch(x){$("[role=alert]",d).textContent=msg(x)}}},
-  publish:async b=>{const r=await call("admin_publish",{version:S.version,notes:S.notes},b);S.cmp=null;S.notes="";toast(`Version ${r.version} ist veröffentlicht`,"Alle Spieler bekommen sie automatisch.");await adminLoad(true)},
-  readReport:async b=>{const {text}=await api.call("admin_report",{id:b.dataset.id});dialog(`<h2>Fehlerbericht</h2><textarea class="mono small tall" readonly aria-label="Bericht">${esc(text)}</textarea><div class="row-btn"><button class="btn main" data-close>Schließen</button></div>`,"Fehlerbericht").classList.add("wide")},
+  publish:async b=>{const r=await call("admin_publish",{version:S.version,notes:S.notes},b);S.cmp=null;S.notes="";toast(`Version ${r.version} ist veröffentlicht`,`Alle Spieler bekommen sie automatisch.${r.discord?` In Discord kam nichts an: ${r.discord}.`:""}`);await adminLoad(true)},
+  feedback:()=>feedbackDialog(), appNow:async b=>{b.disabled=true;await api.updateApp()},
+  appPublish:async b=>{const files=await api.pick("app");if(!files.length)return;const r=await call("admin_app_publish",{files},b);toast(`App ${r.version} ist verteilt`,"Alle Spieler bekommen sie automatisch.");await adminLoad()},
+  discordOff:async b=>{await call("admin_config",{discord_off:true},b);await adminLoad()},
+  readReport:async b=>{const {text}=await api.call("admin_report",{id:b.dataset.id});dialog(`<h2>Bericht</h2><textarea class="mono small tall" readonly aria-label="Bericht">${esc(text)}</textarea><div class="row-btn"><button class="btn main" data-close>Schließen</button></div>`,"Bericht").classList.add("wide")},
   doneReport:async b=>{await api.call("admin_report_done",{id:b.dataset.id});S.reports=await api.call("admin_reports");draw()}
 };
 document.addEventListener("click",e=>{
@@ -414,6 +444,7 @@ document.addEventListener("click",e=>{
   if(d.act)Promise.resolve().then(()=>ACT[d.act](b)).catch(fail);
   else if(d.go)go(d.go).catch(fail);
   else if(d.cat){S.cat=d.cat;mods()}
+  else if(d.topic){S.topic=d.topic;draw(true)}
   else if(d.pick){S[d.pick]=d.val;b.parentNode.querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",x===b));if(d.pick==="mode")look(true);else mods()}
 });
 document.addEventListener("submit",e=>{

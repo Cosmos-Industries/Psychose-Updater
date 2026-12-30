@@ -1,5 +1,7 @@
 # Speicherort einrichten
 
+Diese Seite erklärt alle Möglichkeiten. Wer nur loslegen will, nimmt die [Anleitung für den Server-Admin](server-admin.md).
+
 Der Updater kann das Pack aus einem öffentlichen GitHub-Repo oder von einem eigenen Webserver laden. Für Spieler ist beides gleich, nur die Adresse ist anders. Ein Wechsel ist möglich: erst am neuen Ort veröffentlichen, dann die Adresse bei allen umstellen.
 
 | | GitHub | Eigener Webserver |
@@ -108,6 +110,6 @@ zone = "Europe/Berlin"
 
 **Die Adresse ist im Pack öffentlich lesbar.** Bei einem Server zu Hause ist das der eigene Anschluss, deshalb am besten eine Whitelist einschalten. SRV-Einträge werden für den Status nicht aufgelöst, dann den Port mit angeben. Den Neustart selbst führt weiter euer Server aus, die App zeigt nur die Zeiten.
 
-## Fehlerberichte
+## Fehlerberichte und Feedback
 
-`psychose serve` nimmt Fehlerberichte der Spieler an, höchstens 200 Stück mit je 512 KB. Lesen kann sie nur der Admin, in der App unter „Berichte“. Liegt das Pack bei GitHub, trägt der Admin unter „Speicherort“ einen Server für Berichte ein (`reports` in `pack-regeln.toml`). Ohne Server speichert die App den Bericht als Datei, die der Spieler selbst verschickt.
+`psychose serve` nimmt Fehlerberichte und Feedback der Spieler an, höchstens 200 Stück mit je 512 KB. Lesen kann sie nur der Admin, in der App unter „Berichte“. Liegt das Pack bei GitHub, trägt der Admin unter „Speicherort“ einen Server für Berichte ein (`reports` in `pack-regeln.toml`). Ohne Server speichert die App den Bericht als Datei, die der Spieler selbst verschickt.

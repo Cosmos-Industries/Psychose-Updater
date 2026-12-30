@@ -48,6 +48,14 @@ Danach beendet sich der Updater. Nur wer „Im Hintergrund aktuell halten“ ein
 - Mit „Fehler melden“ geht ein Bericht mit Log an den Admin. Der Spieler sieht den Text vorher. Zugangsdaten, Benutzername und IP-Adressen werden entfernt. Von selbst wird nichts gesendet.
 - Stürzt der Updater selbst ab, gilt dasselbe beim nächsten Start.
 
+### Feedback
+
+Unter Einstellungen kann jeder Spieler einen Wunsch, ein Lob oder ein Problem schicken, mit einer Kategorie: Server, Modpack, Updater, Launcher oder Sonstiges. Technische Angaben gehen nur bei „Problem“ mit, das Minecraft-Log nur auf Wunsch. Der Text ist vorher zu sehen. Der Admin filtert die Nachrichten unter „Berichte“ nach Kategorie.
+
+### Neue Versionen der App
+
+Sie liegen neben dem Modpack und sind mit demselben Admin-Schlüssel unterschrieben. Die App lädt sie im Hintergrund und installiert sie, sobald das Fenster zu ist, oder sofort auf Knopfdruck. Klappt das einmal nicht, versucht sie es nur noch auf Wunsch. Das deb-Paket zeigt nur einen Hinweis.
+
 ### Server
 
 - Die Übersicht zeigt, ob der Server online ist, wer spielt und wann er das nächste Mal neu startet. Der Status kommt direkt vom Server, wie in der Serverliste.
@@ -140,4 +148,4 @@ Die Spieler laden vom veröffentlichten Stand, nicht direkt vom PC des Admins. D
 2. Launcher erkennen, einrichten, umziehen. **Fertig, Test in echten Launchern steht aus.**
 3. Oberfläche und Admin-Ansicht an den Kern anschließen. **Fertig, Test unter Windows steht aus.**
 4. Fehler erklären und an den Admin melden. **Fertig.**
-5. Selbst-Update der App, Discord-Nachricht.
+5. Selbst-Update der App, Discord-Nachricht, Feedback. **Fertig, Selbst-Update unter Windows ungetestet.**

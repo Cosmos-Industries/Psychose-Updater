@@ -3,7 +3,7 @@ Ein automatischer Updater für das Client Modpack der TGI, für Windows und Linu
 
 Er richtet das Modpack im vorhandenen Launcher ein, hält es bei jedem Spielstart aktuell und trägt den Server in die Serverliste ein. Tasten, Configs, Welten und eigene Mods bleiben erhalten.
 
-**Stand:** Unter Linux durchgespielt. Die App unter Windows, echte Launcher und das Veröffentlichen auf GitHub sind noch nicht ausprobiert. Eine offizielle Version gibt es noch nicht.
+**Stand:** Unter Linux durchgespielt. Die App unter Windows, echte Launcher und das Veröffentlichen auf GitHub sind noch nicht ausprobiert. Fertige Pakete gibt es als Alpha unter [Releases](https://github.com/Cosmos-Industries/Psychose-Updater/releases).
 
 ## Für Spieler
 
@@ -11,15 +11,11 @@ Er richtet das Modpack im vorhandenen Launcher ein, hält es bei jedem Spielstar
 2. Bei mehreren Launchern einen auswählen, sonst geht es sofort los. Modrinth, CurseForge und einige andere brauchen einmal den Import einer kleinen Datei, die App zeigt sie an.
 3. Spielen. Updates kommen von selbst, umziehen geht später jederzeit.
 
-Klappt etwas nicht, sagt die App warum und bietet „Fehler melden“ an.
+Klappt etwas nicht, sagt die App warum und bietet „Fehler melden“ an. Wünsche und Lob gehen über Einstellungen, „Feedback geben“.
 
 ## Für den Admin
 
-1. Ein öffentliches GitHub-Repo für das Modpack anlegen und einen Token dafür erstellen, siehe [Anleitung](docs/speicherort.md#möglichkeit-a-github).
-2. In den Einstellungen fünfmal auf die Versionszeile klicken und einen Code festlegen. Den Schlüssel danach sichern.
-3. Unter „Speicherort“ Repo, Token, Serveradresse und Neustartzeiten eintragen.
-4. Veröffentlichen und die Einladung an die Spieler schicken.
-5. Den angezeigten Befehl in das Startskript des Minecraft-Servers einbauen.
+Alles Schritt für Schritt steht in der [Anleitung für den Server-Admin](docs/server-admin.md).
 
 ## Mehr
 
@@ -43,3 +39,9 @@ cd app && npx @tauri-apps/cli@2 build
 ```
 
 Mit `PSYCHOSE_DEFAULT_FROM` und `PSYCHOSE_DEFAULT_KEYS` beim Bauen ist das Modpack schon eingetragen, dann brauchen die Spieler keine Einladung. Fertige Pakete für Tests hängen auf GitHub am Workflow „App“.
+
+## Neue Version herausgeben
+
+1. Nummer in `app/Cargo.toml` und `app/Cargo.lock` (App) oder `core/Cargo.toml` und den beiden `Cargo.lock` (Server) erhöhen, zum Beispiel auf `0.1.1`.
+2. Einen Tag setzen: `client-v0.1.1-alpha` oder `server-v0.1.1-alpha`. GitHub baut, testet und legt das Release an.
+3. Der Admin wählt die Dateien des Client-Releases in seiner App aus, danach erneuern sich alle Apps von selbst.

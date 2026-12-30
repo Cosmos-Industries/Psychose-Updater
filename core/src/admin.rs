@@ -1,5 +1,5 @@
 //! Admin-Bereich der App: Schlüssel entsperren, Instanz vergleichen, veröffentlichen.
-use crate::{engine::{Engine, parse_invite}, history, http, launchers::*, location::Location, pack::Change, publish::*, sign, status::GameServer, step::Step, update::read_json, util::*};
+use crate::{appupdate, discord, engine::{Engine, parse_invite}, history, http, launchers::*, location::Location, pack::Change, publish::*, sign, status::GameServer, step::Step, update::read_json, util::*};
 use anyhow::{Context, Result, bail};
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -211,6 +211,17 @@ impl Engine {
                 self.add_mods(&args::<A>(v)?.files, &to)
             }
             "publish" => self.publish(&key, v),
+            "app" => {
+                let c = self.conf()?;
+                if c.to.is_empty() {
+                    return Ok(Value::Null);
+                }
+                let from: Location = c.to.parse()?;
+                let Some(r) = appupdate::latest(&from, &self.admin_keys(&key)?)? else { return Ok(Value::Null) };
+                let links: serde_json::Map<String, Value> = r.files.iter().map(|(os, f)| (os.clone(), from.url(&f.path).into())).collect();
+                Ok(json!({"version": r.app, "links": links}))
+            }
+            "app_publish" => self.publish_app(&key, v),
             "reports" => {
                 let Some((base, auth)) = self.report_box()? else { return Ok(json!({"off": true})) };
                 let (code, body) = http::send(http::Method::Get, &format!("{base}/berichte"), &[("authorization", &auth)], &[])?;
@@ -245,6 +256,36 @@ impl Engine {
         Ok(self.secret(file)?.map(|t| (base, format!("Bearer {t}"))))
     }
 
+    fn admin_keys(&self, key: &SigningKey) -> Result<Vec<String>> {
+        let mut keys = self.rules()?.admins;
+        keys.push(sign::public(key));
+        Ok(keys)
+    }
+
+    /// Verteilt eine neue Version der App an alle Spieler.
+    fn publish_app(&self, key: &SigningKey, v: Value) -> Result<Value> {
+        #[derive(Deserialize)]
+        struct A {
+            files: Vec<PathBuf>,
+        }
+        let list = args::<A>(v)?.files;
+        let c = self.conf()?;
+        if c.to.is_empty() {
+            bail!("Bitte zuerst eintragen, wo das Modpack liegen soll");
+        }
+        let r = self.job("App wird verteilt", |say| {
+            let mut target = Target::new(&c.to.parse()?, c.folder, self.token()?).map_err(|_| anyhow::anyhow!("Zum Hochladen fehlt noch der Zugang"))?;
+            say(Step::new("Verbinde mit dem Speicherort"));
+            target.connect()?;
+            let before = target.read(appupdate::INDEX)?.map(|raw| appupdate::open(&raw, &self.admin_keys(key)?)).transpose()?;
+            let (r, files) = appupdate::prepare(&list, before.as_ref(), history::now())?;
+            target.upload(&files, (appupdate::INDEX, &sign::seal(&r, key)?), &format!("App {}", r.app), say)?;
+            Ok(r)
+        })?;
+        self.log_admin(&format!("App {} verteilt", r.app), r.files.keys().cloned().collect());
+        Ok(json!({"version": r.app}))
+    }
+
     fn log_admin(&self, title: &str, lines: Vec<String>) {
         let _ = history::add(&self.dirs, "Admin", title, lines, false);
     }
@@ -271,7 +312,7 @@ impl Engine {
         keys.insert(public.clone());
         let invite = (!c.to.is_empty()).then(|| Engine::invite(&c.to, &keys));
         let server = (!c.to.is_empty()).then(|| format!("psychose update --side server --dir /pfad/zum/server --from {} --key {}", c.to, keys.iter().cloned().collect::<Vec<_>>().join(",")));
-        Ok(json!({"public": public, "source": c.source, "to": c.to, "folder": c.folder, "token": self.token()?.is_some(), "sources": list,
+        Ok(json!({"public": public, "source": c.source, "to": c.to, "folder": c.folder, "token": self.token()?.is_some(), "discord": self.secret("discord.txt")?.is_some(), "sources": list,
             "minecraft": r.minecraft, "neoforge": r.neoforge, "reports": r.reports, "game": r.server, "include": r.include, "exclude": r.exclude, "invite": invite, "server": server,
             "key_file": self.key_file(), "rules_file": self.admin_dir().join("pack-regeln.toml")}))
     }
@@ -285,6 +326,9 @@ impl Engine {
             token: Option<String>,
             reports: Option<String>,
             reports_token: Option<String>,
+            discord: Option<String>,
+            #[serde(default)]
+            discord_off: bool,
             game: Option<GameServer>,
             minecraft: Option<String>,
             neoforge: Option<String>,
@@ -328,9 +372,15 @@ impl Engine {
         r.neoforge = a.neoforge.unwrap_or(r.neoforge);
         r.include = a.include.unwrap_or(r.include);
         r.exclude = a.exclude.unwrap_or(r.exclude);
+        if let Some(d) = a.discord.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+            discord::check(d)?;
+        }
+        if a.discord_off {
+            let _ = fs::remove_file(self.admin_dir().join("discord.txt"));
+        }
         self.save_conf(&c)?;
         self.save_rules(&r)?;
-        for (t, file) in [(a.token, "zugang.txt"), (a.reports_token, "berichte.txt")] {
+        for (t, file) in [(a.token, "zugang.txt"), (a.discord, "discord.txt"), (a.reports_token, "berichte.txt")] {
             if let Some(t) = t.filter(|t| !t.trim().is_empty()) {
                 write_atomic(&self.admin_dir().join(file), sign::hide(key, t.trim())?.as_bytes())?;
             }
@@ -426,24 +476,32 @@ impl Engine {
         let a: A = args(v)?;
         let version = a.version.trim();
         let seen = self.admin().seen.clone().context("Bitte zuerst vergleichen")?;
-        let changes = self.job(&format!("Version {version} wird veröffentlicht"), |say| {
+        let (changes, list) = self.job(&format!("Version {version} wird veröffentlicht"), |say| {
             self.draft(key, version, a.notes.trim(), say, |p, target| {
                 let now: Vec<String> = p.changes.iter().map(Change::to_string).collect();
                 if now != seen {
                     bail!("Der Ordner hat sich seit dem Vergleich geändert. Bitte sieh dir die Änderungen noch einmal an.");
                 }
-                target.upload(&p.files, &sign::seal(&p.latest, key)?, &format!("Version {version}"), say)?;
-                Ok(now)
+                target.upload(&p.files, ("latest.json", &sign::seal(&p.latest, key)?), &format!("Version {version}"), say)?;
+                Ok((now, p.changes))
             })
         })?;
         self.admin().seen = None;
         self.log_admin(&format!("Version {version} veröffentlicht"), changes);
+        // Die Version ist schon draußen, ein Fehler bei Discord ändert daran nichts
+        let discord = match self.secret("discord.txt")? {
+            Some(url) => discord::announce(&url, version, a.notes.trim(), &list).err().map(|e| e.to_string()),
+            None => None,
+        };
+        if let Some(e) = &discord {
+            let _ = history::add(&self.dirs, "Admin", "Nachricht in Discord nicht gesendet", vec![e.clone()], true);
+        }
         // Der Admin spielt selbst mit, also gleich verbinden
         if self.quelle().is_none() {
             let invite = self.admin_status(key)?["invite"].as_str().unwrap_or("").to_string();
             self.connect(&parse_invite(&invite)?)?;
         }
-        Ok(json!({"version": version}))
+        Ok(json!({"version": version, "discord": discord}))
     }
 }
 

@@ -100,20 +100,24 @@ fn own_cipher(k: &SigningKey) -> ChaCha20Poly1305 {
     ChaCha20Poly1305::new(&key.into())
 }
 
-pub fn seal(l: &Latest, k: &SigningKey) -> Result<Vec<u8>> {
+pub fn seal(l: &impl Serialize, k: &SigningKey) -> Result<Vec<u8>> {
     let payload = serde_json::to_string(l)?;
     let signature = B64.encode(k.sign(payload.as_bytes()).to_bytes());
     Ok(serde_json::to_vec_pretty(&Envelope { payload, key: public(k), signature })?)
 }
 
-/// Prüft die Unterschrift gegen die bekannten Admin-Schlüssel, erst danach wird der Inhalt gelesen.
-pub fn open(raw: &[u8], keys: &[String]) -> Result<Latest> {
-    let e: Envelope = serde_json::from_slice(raw).context("latest.json ist beschädigt")?;
+/// Prüft die Unterschrift gegen die bekannten Admin-Schlüssel und liefert erst danach den Inhalt.
+pub fn verify(raw: &[u8], keys: &[String]) -> Result<String> {
+    let e: Envelope = serde_json::from_slice(raw).context("Die unterschriebene Datei ist beschädigt")?;
     let key = keys.iter().find(|k| k.trim() == e.key).context("Das Pack ist nicht von einem bekannten Admin unterschrieben")?;
     VerifyingKey::from_bytes(&arr(key)?)?
         .verify_strict(e.payload.as_bytes(), &Signature::from_bytes(&arr(&e.signature)?))
         .map_err(|_| anyhow!("Die Unterschrift des Packs ist ungültig"))?;
-    let l: Latest = serde_json::from_str(&e.payload)?;
+    Ok(e.payload)
+}
+
+pub fn open(raw: &[u8], keys: &[String]) -> Result<Latest> {
+    let l: Latest = serde_json::from_str(&verify(raw, keys)?)?;
     if l.format != 1 {
         bail!("Das Pack braucht eine neuere Version des Updaters");
     }

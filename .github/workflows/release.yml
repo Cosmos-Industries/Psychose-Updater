@@ -1,0 +1,75 @@
+name: Release
+# client-v0.1.0-alpha baut die App, server-v0.1.0-alpha das Programm für Server und Admin.
+# Ein Release entsteht erst, wenn für beide Systeme alles gebaut und getestet ist.
+on:
+  push:
+    tags: ["client-v*", "server-v*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-22.04, windows-latest] # altes Ubuntu, damit es auch auf älteren Systemen läuft
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    env:
+      CLIENT: ${{ startsWith(github.ref_name, 'client-') }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Nummer im Tag und im Programm müssen gleich sein
+        run: |
+          v=${GITHUB_REF_NAME#*-v}; v=${v%%-*}
+          d=core; [ "$CLIENT" = true ] && d=app
+          grep -qx "version = \"$v\"" $d/Cargo.toml
+      - if: runner.os == 'Linux' && env.CLIENT == 'true'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --locked
+        working-directory: core
+      - run: mkdir paket
+      - if: env.CLIENT == 'true'
+        run: |
+          npx --yes @tauri-apps/cli@2 build --bundles ${{ runner.os == 'Linux' && 'appimage,deb' || 'nsis' }}
+          cp target/release/bundle/*/*.{exe,AppImage,deb} ../paket/ 2>/dev/null || true
+        working-directory: app
+      - if: env.CLIENT != 'true'
+        run: |
+          cargo build --release --locked --bin psychose
+          cp pack-regeln.beispiel.toml ../docs/server-admin.md ../paket/
+          cp target/release/psychose* ../paket/ 2>/dev/null || true
+          rm -f ../paket/*.d ../paket/*.pdb
+          cd ../paket && ./psychose --version
+          if [ "$RUNNER_OS" = Linux ]; then tar czf ../psychose-server-linux-x64.tar.gz *; else 7z a ../psychose-server-windows-x64.zip '*'; fi
+          rm -f * && mv ../psychose-server-* .
+        working-directory: core
+      - run: ls -l paket && [ -n "$(ls paket)" ]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paket-${{ runner.os }}
+          path: paket/*
+          if-no-files-found: error
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: paket, merge-multiple: true }
+      - name: Anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd paket
+          for f in *; do if [ "$f" != "${f// /-}" ]; then mv "$f" "${f// /-}"; fi; done
+          sha256sum * > SHA256SUMS && cat SHA256SUMS
+          v=${GITHUB_REF_NAME#*-v}; k=${GITHUB_REF_NAME%%-*}
+          pre=(); [[ $v == *-* ]] && pre=(--prerelease)
+          [ "$k" = client ] && titel="Client $v" || titel="Server $v"
+          gh release create "$GITHUB_REF_NAME" * --verify-tag --title "$titel" --notes-file "../docs/release-$k.md" "${pre[@]}"

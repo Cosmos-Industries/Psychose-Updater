@@ -1,6 +1,6 @@
 //! Kleiner Webserver für den eigenen Speicherort: liefert das Pack aus und nimmt Veröffentlichungen an.
 //! Gedacht hinter einem Reverse Proxy (Caddy, nginx), der https übernimmt.
-use crate::{gameserver::{self, Running}, location::decode, report::MAX as MAX_REPORT, sign, util::*};
+use crate::{appupdate, gameserver::{self, Running}, location::decode, report::MAX as MAX_REPORT, sign, util::*};
 use anyhow::{Context, Result, anyhow, bail};
 use std::{fs, io::Read, net::SocketAddr, path::PathBuf, sync::{Arc, Mutex}, time::{Duration, Instant, UNIX_EPOCH}};
 use tiny_http::{Header, Method, Request, Response, Server};
@@ -60,12 +60,12 @@ impl Host {
             let _ = rq.respond(Response::from_string(text).with_status_code(code).with_header(Header::from_bytes("Cache-Control", "no-store").unwrap()));
             return;
         }
-        let allowed = |p: &str| p == "latest.json" || p.starts_with("versions/") || p.starts_with("files/");
+        let allowed = |p: &str| p == "latest.json" || p == appupdate::INDEX || p.starts_with("app/") || p.starts_with("versions/") || p.starts_with("files/");
         let path = decode(&path).ok().filter(|p| allowed(p));
         let res = match (rq.method().clone(), path) {
             (Method::Get | Method::Head, Some(p)) => match fs::File::open(self.dir.join(&p)) {
                 Ok(f) if f.metadata().is_ok_and(|m| m.is_file()) => {
-                    let cache = if p == "latest.json" { "no-cache" } else { "public, max-age=31536000, immutable" };
+                    let cache = if p == "latest.json" || p == appupdate::INDEX { "no-cache" } else { "public, max-age=31536000, immutable" };
                     let h = |k: &str, v: &str| Header::from_bytes(k, v).unwrap();
                     let r = Response::from_file(f)
                         .with_header(h("Cache-Control", cache))
@@ -176,6 +176,18 @@ impl Host {
         let old = fs::read(&file).ok();
         if old.as_ref() == Some(&data) {
             return Ok(()); // wiederholter Versuch nach Verbindungsabbruch
+        }
+        if path == appupdate::INDEX {
+            let new = appupdate::open(&data, &self.keys)?;
+            if let Some(o) = old
+                && !appupdate::newer(&new.app, &appupdate::open(&o, &self.keys).context("Vorhandene app.json")?.app)
+            {
+                bail!("Diese Version der App ist nicht neuer als die vorhandene");
+            }
+            if let Some(f) = new.files.values().find(|f| !appupdate::check(&self.dir.join(&f.path), f)) {
+                bail!("{} fehlt oder passt nicht", f.path);
+            }
+            return write_atomic(&file, &data);
         }
         if path != "latest.json" {
             if old.is_some() {

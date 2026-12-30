@@ -2,3 +2,16 @@ target/
 *.key.json
 app/binaries/
 app/gen/
+
+# Geheimes gehört nie ins Repo
+*.key
+*.pem
+*.p12
+*.pfx
+.env
+.env.*
+*.env
+zugang.txt
+berichte.txt
+discord.txt
+/pack-regeln.toml

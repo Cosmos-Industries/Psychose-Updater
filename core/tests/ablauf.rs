@@ -265,7 +265,7 @@ impl World {
     fn publish(&self, version: &str) -> Plan {
         let t = self.target();
         let p = self.plan(&t, version).unwrap();
-        t.upload(&p.files, &sign::seal(&p.latest, &self.key).unwrap(), version, &|_| {}).unwrap();
+        t.upload(&p.files, ("latest.json", &sign::seal(&p.latest, &self.key).unwrap()), version, &|_| {}).unwrap();
         p
     }
     fn updater(&self) -> Updater {
@@ -374,8 +374,8 @@ fn gleichzeitig(kind: &str) {
     let w = World::new(kind);
     let (a, b) = (w.target(), w.target());
     let (pa, pb) = (w.plan(&a, "1").unwrap(), w.plan(&b, "2").unwrap());
-    a.upload(&pa.files, &sign::seal(&pa.latest, &w.key).unwrap(), "1", &|_| {}).unwrap();
-    let e = b.upload(&pb.files, &sign::seal(&pb.latest, &w.key).unwrap(), "2", &|_| {}).unwrap_err();
+    a.upload(&pa.files, ("latest.json", &sign::seal(&pa.latest, &w.key).unwrap()), "1", &|_| {}).unwrap();
+    let e = b.upload(&pb.files, ("latest.json", &sign::seal(&pb.latest, &w.key).unwrap()), "2", &|_| {}).unwrap_err();
     assert!(e.to_string().contains("jemand anderes"), "{e:#}");
     assert_eq!(w.update().unwrap().version, "1");
 }
@@ -401,7 +401,7 @@ fn privates_repo_und_falscher_token() {
     let w = World::new("server");
     let t = Target::new(&w.at, None, Some("falsch".into())).unwrap();
     let p = w.plan(&t, "1").unwrap();
-    assert!(t.upload(&p.files, b"{}", "1", &|_| {}).unwrap_err().to_string().contains("Zugang"));
+    assert!(t.upload(&p.files, ("latest.json", b"{}"), "1", &|_| {}).unwrap_err().to_string().contains("Zugang"));
     assert!(!w.tmp.path().join("server ü/versions").exists());
     // Pfade außerhalb und fremde Bereiche
     let base = w.at.url("");
@@ -1177,4 +1177,127 @@ fn server_eingetragen_und_status() {
     assert!(!list.exists());
     let tot = ask("127.0.0.1:1", std::time::Duration::from_secs(1));
     assert!(tot.is_err() && ask("böse adresse", std::time::Duration::from_secs(1)).is_err());
+}
+
+/// Der Admin verteilt eine neue App, die Spieler laden sie geprüft. Nach einem Fehlschlag gibt es keine Endlosschleife.
+#[test]
+fn app_erneuert_sich() {
+    use psychose::appupdate::replace;
+    let w = World::new("server");
+    w.publish("1");
+    let d = w.dirs();
+    let (mut a, ev) = app(&w, &d);
+    a.package = Some("linux".into());
+    a.version = "0.1.0".into();
+    let datei = |v: &str, inhalt: &[u8]| {
+        let p = w.tmp.path().join(format!("Psychose Updater_{v}_amd64.AppImage"));
+        fs::write(&p, [b"\x7fELF", inhalt].concat()).unwrap();
+        p
+    };
+    let verteile = |v: &str, inhalt: &[u8]| {
+        let (r, files) = psychose::appupdate::prepare(&[datei(v, inhalt)], None, 1).unwrap();
+        w.target().upload(&files, ("app.json", &sign::seal(&r, &w.key).unwrap()), "App", &|_| {})
+    };
+    a.call("source", einladung(&w)).unwrap();
+    let stand = |a: &App| a.call("state", json!({})).unwrap()["app_update"].clone();
+    a.refresh();
+    assert!(stand(&a).is_null() && !a.app_waiting());
+
+    verteile("0.2.0", b"neu").unwrap();
+    assert!(verteile("0.2.0", b"anders").is_err() && verteile("0.1.9", b"alt").is_err(), "nur neuere Versionen");
+    a.refresh();
+    assert!(a.app_waiting() && stand(&a)["version"] == "0.2.0", "{:?}", ev.lock().unwrap());
+    let neu = a.take_app().unwrap();
+    let ich = w.tmp.path().join("ich.AppImage");
+    fs::write(&ich, "alt").unwrap();
+    replace(&neu, &ich).unwrap();
+    assert_eq!(fs::read(&ich).unwrap(), b"\x7fELFneu");
+
+    // Läuft danach immer noch die alte Version, wird nur noch auf Wunsch installiert
+    a.refresh();
+    assert!(!a.app_waiting() && stand(&a)["failed"] == true);
+    a.version = "0.2.0".into();
+    a.start();
+    a.refresh();
+    assert!(stand(&a).is_null());
+
+    // Veränderte Datei auf dem Server fällt auf
+    verteile("0.3.0", b"drei").unwrap();
+    let dir = fs::read_dir(w.root().join("app")).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("0.3.0")).unwrap().path();
+    fs::write(dir.join("Psychose-Updater-0.3.0.AppImage"), b"\x7fELFfuenf").unwrap();
+    a.refresh();
+    assert!(!a.app_waiting() && stand(&a).is_null());
+    // Fremde Unterschrift auch
+    let (r, _) = psychose::appupdate::prepare(&[datei("0.4.0", b"x")], None, 1).unwrap();
+    fs::write(w.root().join("app.json"), sign::seal(&r, &SigningKey::from_bytes(&[9; 32])).unwrap()).unwrap();
+    a.refresh();
+    assert!(!a.app_waiting());
+}
+
+/// Veröffentlichen meldet sich in Discord, ein Ausfall dort hält nichts auf. Dazu App verteilen und Feedback.
+#[test]
+fn admin_discord_app_und_feedback() {
+    let w = World::new("ordner");
+    let d = w.dirs();
+    let (a, _) = app(&w, &d);
+    let hook = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/api/webhooks/1/geheim", hook.server_addr().to_ip().unwrap());
+    let got = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let g = got.clone();
+    std::thread::spawn(move || {
+        for mut rq in hook.incoming_requests() {
+            g.lock().unwrap().push(serde_json::from_reader(rq.as_reader()).unwrap());
+            let code = if g.lock().unwrap().len() == 1 { 204 } else { 404 };
+            rq.respond(tiny_http::Response::empty(code)).unwrap();
+        }
+    });
+    let go = |n: &str, v: Value| a.call(&format!("admin_{n}"), v);
+    go("create", json!({"code": "lang genug"})).unwrap();
+    assert!(go("config", json!({"discord": "https://example.com/x"})).is_err());
+    go("config", json!({"source": w.src(""), "to": w.quelle().from, "folder": w.root(), "minecraft": "1.21.1", "neoforge": "21.1.200", "discord": url})).unwrap();
+    assert_eq!(go("status", json!({})).unwrap()["discord"], true);
+    for e in walk_text(&d.app) {
+        assert!(!e.contains("geheim"), "Webhook steht offen in einer Datei");
+    }
+    for f in ["eigene.jar", "social-credit-2.jar"] {
+        go("rule", json!({"file": f, "action": "ignore"})).unwrap();
+    }
+    let vor = |v: &str| {
+        let c = go("compare", json!({})).unwrap();
+        assert!(c["changes"].is_array(), "{c}");
+        go("publish", json!({"version": v, "notes": "Hallo @everyone"})).unwrap()
+    };
+    assert!(vor("1")["discord"].is_null());
+    let m = got.lock().unwrap()[0].clone();
+    assert!(m["content"].as_str().unwrap().contains("Psychose 1 ist da") && m["allowed_mentions"]["parse"] == json!([]), "{m}");
+    w.jar("neu-1.jar", "Neu", "1");
+    assert!(vor("2")["discord"].as_str().unwrap().contains("nicht mehr"));
+
+    assert!(go("app", json!({})).unwrap().is_null());
+    let exe = w.tmp.path().join("Psychose Updater_0.2.0_x64-setup.exe");
+    fs::write(&exe, "kein Programm").unwrap();
+    assert!(go("app_publish", json!({"files": [exe]})).is_err());
+    fs::write(&exe, "MZ Programm").unwrap();
+    go("app_publish", json!({"files": [exe]})).unwrap();
+    assert!(go("app_publish", json!({"files": [exe]})).unwrap_err().to_string().contains("nicht neuer"));
+    let s = go("app", json!({})).unwrap();
+    let link = s["links"]["windows"].as_str().unwrap();
+    assert_eq!((psychose::http::get(link, 100).unwrap(), &s["version"]), (b"MZ Programm".to_vec(), &json!("0.2.0")));
+
+    let f = json!({"topic": "Server", "kind": "wish", "name": "Mia", "note": "Mehr Schafe\nbitte"});
+    let t = a.call("feedback", f.clone()).unwrap()["text"].clone();
+    assert!(t.as_str().unwrap().starts_with("Server, Wunsch: Mehr Schafe\n"), "{t}");
+    let mut v = f.clone();
+    v["text"] = t;
+    assert_eq!(a.call("feedback", v).unwrap()["sent"], true);
+    go("config", json!({"token": TOKEN})).unwrap();
+    let l = go("reports", json!({})).unwrap()["list"][0].clone();
+    assert_eq!((&l["title"], &l["from"]), (&json!("Server, Wunsch: Mehr Schafe"), &json!("Mia")));
+    let mut v = f;
+    v["topic"] = "Quatsch".into();
+    assert!(a.call("feedback", v).is_err());
+}
+
+fn walk_text(d: &Path) -> Vec<String> {
+    fs::read_dir(d).unwrap().flatten().flat_map(|e| if e.path().is_dir() { walk_text(&e.path()) } else { vec![String::from_utf8_lossy(&fs::read(e.path()).unwrap()).into_owned()] }).collect()
 }

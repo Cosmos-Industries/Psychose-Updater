@@ -141,7 +141,7 @@ impl Target {
     }
 
     /// Liest ohne Zwischenspeicher, damit nie auf einem alten Stand aufgebaut wird.
-    fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
+    pub fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
         match self {
             Target::Github { api, token, head, .. } => {
                 let head = head.as_ref().context("Nicht verbunden")?;
@@ -157,8 +157,8 @@ impl Target {
         }
     }
 
-    /// Lädt alles hoch. latest.json kommt zuletzt, vorher sehen Spieler nichts von der neuen Version.
-    pub fn upload(&self, files: &[(String, Vec<u8>)], latest: &[u8], message: &str, progress: Progress) -> Result<()> {
+    /// Lädt alles hoch. `last` (latest.json oder app.json) kommt zuletzt, vorher sehen Spieler nichts von der neuen Version.
+    pub fn upload(&self, files: &[(String, Vec<u8>)], last: (&str, &[u8]), message: &str, progress: Progress) -> Result<()> {
         let (all, n) = (files.len() as u64, std::sync::atomic::AtomicU64::new(0));
         let step = |p: &str| progress(Step::of(format!("Lade {p} hoch"), n.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1, all));
         match self {
@@ -167,7 +167,7 @@ impl Target {
                     step(p);
                     write_atomic(&d.join(p), b)?;
                 }
-                write_atomic(&d.join("latest.json"), latest)
+                write_atomic(&d.join(last.0), last.1)
             }
             Target::Server { base, token } => {
                 let auth = format!("Bearer {token}");
@@ -183,14 +183,14 @@ impl Target {
                     step(p);
                     put(p, b)
                 })?;
-                put("latest.json", latest)
+                put(last.0, last.1)
             }
             Target::Github { api, branch, token, head, .. } => {
                 let head = head.as_ref().context("Nicht verbunden")?;
                 let sha = |v: Value| v["sha"].as_str().map(String::from).context("Unerwartete Antwort von GitHub");
                 let commit = github(Method::Get, &format!("{api}/git/commits/{head}"), token, None)?;
                 let mut tree = commit["tree"]["sha"].as_str().context("Unerwartete Antwort von GitHub")?.to_string();
-                let last = ("latest.json".to_string(), latest.to_vec());
+                let last = (last.0.to_string(), last.1.to_vec());
                 let (mut batch, mut size) = (Vec::new(), 0);
                 let mut flush = |batch: &mut Vec<Value>| -> Result<()> {
                     if !batch.is_empty() {
@@ -199,7 +199,7 @@ impl Target {
                     Ok(())
                 };
                 for (p, b) in files.iter().chain([&last]) {
-                    if p != "latest.json" {
+                    if *p != last.0 {
                         step(p);
                     }
                     let mut e = json!({"path": p, "mode": "100644", "type": "blob"});
@@ -265,6 +265,23 @@ fn walk(root: &Path, rel: &str, out: &mut Vec<String>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Eindeutige Zugangsdaten. Damit wird nicht veröffentlicht, denn was einmal öffentlich war, bleibt es.
+fn certain_secret(text: &str) -> Option<&'static str> {
+    // Text nach dem Anfang, der mindestens so viele passende Zeichen haben muss
+    let long = |start: &str, n: usize| text.match_indices(start).any(|(i, _)| text[i + start.len()..].chars().take_while(|c| c.is_ascii_alphanumeric() || "_-".contains(*c)).count() >= n);
+    if ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"].iter().any(|s| long(s, 30)) {
+        Some("einen GitHub-Token")
+    } else if long("discord.com/api/webhooks/", 5) || long("discordapp.com/api/webhooks/", 5) {
+        Some("einen Discord-Webhook")
+    } else if text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----") {
+        Some("einen privaten Schlüssel")
+    } else if serde_json::from_str::<Value>(text).is_ok_and(|v| ["public", "salt", "nonce", "secret"].iter().all(|k| v[k].is_string())) {
+        Some("den Admin-Schlüssel")
+    } else {
+        None
+    }
 }
 
 /// Hinweis auf Passwörter oder Tokens in Configs, denn alles Veröffentlichte ist für jeden lesbar.
@@ -453,7 +470,11 @@ pub fn plan(d: &Draft, target: &Target, key: &SigningKey) -> Result<Plan> {
     for path in list.into_iter().filter(|p| !d.rules.exclude.iter().any(|x| matches(x, p))) {
         safe_rel(&path)?;
         let data = fs::read(d.source.join(&path))?;
-        if std::str::from_utf8(&data).is_ok_and(looks_secret) {
+        let text = std::str::from_utf8(&data).unwrap_or_default();
+        if let Some(what) = certain_secret(text) {
+            bail!("{path} enthält {what}. Das Modpack ist öffentlich, deshalb wurde nichts hochgeladen. Nimm ihn heraus oder trage die Datei unter „Nie mitliefern“ ein.");
+        }
+        if looks_secret(text) {
             warnings.push(format!("{path} enthält vielleicht ein Passwort oder einen Token"));
         }
         if d.rules.force.iter().any(|x| matches(x, &path)) {
@@ -552,6 +573,10 @@ mod tests {
     #[test]
     fn geheimnisse() {
         assert!(looks_secret("a=1\nbotToken = \"abcdefgh123\"") && looks_secret("\"password\": \"hunter2hunter2\","));
+        for t in [format!("x = \"ghp_{}\"", "a1".repeat(18)), format!("url: https://discord.com/api/webhooks/{}/abc", 123456), r#"{"public":"a","salt":"b","nonce":"c","secret":"d"}"#.into()] {
+            assert!(certain_secret(&t).is_some(), "{t}");
+        }
+        assert!(certain_secret("ghp_ kurz\nhttps://discord.com/api/webhooks/\nßghp_").is_none());
         assert!(!looks_secret("token = \"\"\n# password = abcdefghij\nuseToken = true"));
     }
 }

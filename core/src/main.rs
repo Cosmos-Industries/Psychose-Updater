@@ -481,7 +481,7 @@ fn run(cli: Cli) -> Result<()> {
                     bail!("Abgebrochen, es wurde nichts veröffentlicht");
                 }
             }
-            target.upload(&p.files, &sign::seal(&p.latest, &key)?, &format!("Version {version}"), &show)?;
+            target.upload(&p.files, ("latest.json", &sign::seal(&p.latest, &key)?), &format!("Version {version}"), &show)?;
             println!("Version {version} ist veröffentlicht");
         }
         Cmd::Serve { dir, listen, keys } => {

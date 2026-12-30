@@ -5,7 +5,7 @@ use anyhow::{Context, bail};
 use psychose::{engine::{Engine, Event}, history, launchers::Dirs, problem, setup::Quelle};
 use serde_json::{Value, json};
 use std::{path::{Path, PathBuf}, sync::Arc, time::Duration};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent, menu::{MenuBuilder, MenuItemBuilder}, tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent, menu::{MenuBuilder, MenuItemBuilder}, tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
@@ -35,6 +35,56 @@ fn sync_autostart(app: &AppHandle, e: &Engine) {
     };
 }
 
+/// Paketart, die sich selbst erneuern kann. Das deb-Paket gehört dem System und kann es nicht.
+fn package() -> Option<&'static str> {
+    if cfg!(debug_assertions) {
+        None
+    } else if cfg!(windows) {
+        Some("windows")
+    } else {
+        std::env::var_os("APPIMAGE").map(|_| "linux")
+    }
+}
+
+/// Installiert die geladene Version der App. `again`: danach wieder starten, mit oder ohne Fenster.
+fn install_app(e: &Engine, again: Option<bool>) -> anyhow::Result<()> {
+    use std::process::Command;
+    let file = e.take_app()?;
+    if cfg!(windows) {
+        let mut c = Command::new(file);
+        c.args(["/S", "/UPDATE"]);
+        match again {
+            Some(true) => c.args(["/R"]),
+            Some(false) => c.args(["/R", "/ARGS", "--hidden"]),
+            None => &mut c,
+        };
+        c.spawn().context("Installation starten")?;
+    } else {
+        let me = PathBuf::from(std::env::var_os("APPIMAGE").context("Kein AppImage")?);
+        psychose::appupdate::replace(&file, &me)?;
+        if let Some(window) = again {
+            // Erst starten, wenn dieses Programm beendet ist, sonst holt der neue Start nur das alte Fenster vor
+            Command::new("sh").args(["-c", "sleep 2; exec \"$@\"", "sh"]).arg(me).args((!window).then_some("--hidden")).spawn().context("Neu starten")?;
+        }
+    }
+    Ok(())
+}
+
+fn install_failed(e: &Engine, x: &anyhow::Error) {
+    let _ = history::add(&e.dirs, "", "Neue Version der App ließ sich nicht installieren", vec![format!("{x:#}")], true);
+}
+
+#[tauri::command]
+async fn update_app(app: AppHandle, engine: State<'_, App>) -> Result<(), String> {
+    let e = engine.inner().clone();
+    blocking(move || {
+        install_app(&e, Some(true)).inspect_err(|x| install_failed(&e, x))?;
+        app.exit(0);
+        Ok(())
+    })
+    .await
+}
+
 /// Alle Befehle der Oberfläche gehen an den Kern
 #[tauri::command]
 async fn api(app: AppHandle, engine: State<'_, App>, name: String, args: Value) -> Result<Value, String> {
@@ -56,6 +106,7 @@ async fn pick(app: AppHandle, what: String) -> Result<Vec<PathBuf>, String> {
         let list = match what.as_str() {
             "folder" => d.set_title("Ordner wählen").blocking_pick_folder().map(|f| vec![f]),
             "jar" => d.set_title("Mods wählen").add_filter("Mods", &["jar"]).blocking_pick_files(),
+            "app" => d.set_title("Pakete der App wählen").add_filter("App", &["exe", "AppImage"]).blocking_pick_files(),
             "key" => d.set_title("Admin-Schlüssel wählen").add_filter("Schlüssel", &["json"]).blocking_pick_file().map(|f| vec![f]),
             _ => bail!("Unbekannte Auswahl"),
         };
@@ -113,7 +164,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     };
     let dirs = Dirs::system()?;
     problem::catch_panics(&dirs, "Psychose Updater");
-    let engine = Arc::new(Engine::new(dirs, cli_path(), baked, Box::new(emit)));
+    let mut engine = Engine::new(dirs, cli_path(), baked, Box::new(emit));
+    (engine.version, engine.package) = (env!("CARGO_PKG_VERSION").into(), package().map(String::from));
+    let engine = Arc::new(engine);
     app.manage(engine.clone());
 
     WebviewWindowBuilder::new(app, "main", WebviewUrl::default()).title("Psychose Updater").inner_size(1080.0, 760.0).min_inner_size(420.0, 520.0).visible(!std::env::args().any(|a| a == "--hidden")).build()?;
@@ -154,6 +207,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         loop {
             // Ein Absturz in einer Runde wird gemeldet (siehe catch_panics) und hält die nächsten nicht auf
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.tick()));
+            // Die App erneuert sich nur, wenn niemand hinsieht
+            if engine.app_waiting() && !h.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(true)) {
+                match install_app(&engine, Some(false)) {
+                    Ok(()) => return h.exit(0),
+                    Err(x) => install_failed(&engine, &x),
+                }
+            }
             std::thread::sleep(Duration::from_secs(5));
         }
     });
@@ -167,7 +227,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![api, pick, show])
+        .invoke_handler(tauri::generate_handler![api, pick, show, update_app])
         .setup(setup)
         .on_window_event(|w, ev| {
             // Schließen lässt den Updater im Hintergrund weiterlaufen, wenn der Spieler das so eingestellt hat
@@ -179,6 +239,16 @@ fn main() {
                 let _ = w.app_handle().emit("psychose", json!({"type": "changed"}));
             }
         })
-        .run(tauri::generate_context!())
-        .expect("Psychose Updater starten");
+        .build(tauri::generate_context!())
+        .expect("Psychose Updater starten")
+        .run(|app, ev| {
+            // Beim Beenden installieren, falls das Fenster bis zuletzt offen war
+            if let RunEvent::Exit = ev
+                && let Some(e) = app.try_state::<App>()
+                && e.app_waiting()
+                && let Err(x) = install_app(&e, None)
+            {
+                install_failed(&e, &x);
+            }
+        });
 }
