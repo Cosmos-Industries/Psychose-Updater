@@ -346,7 +346,7 @@ fn run(cli: Cli) -> Result<()> {
             let note = || -> Result<Option<String>> {
                 let Some(st) = u.state()? else { return Ok(None) };
                 let latest = from.latest(&q.keys).ok();
-                let m = gameserver::want(&from, &st.reports, st.sequence, latest.as_ref()).and_then(|w| gameserver::mismatch(&st, &w));
+                let m = gameserver::want(&from, &st.reports, &st.listed, st.sequence, latest.as_ref()).and_then(|w| gameserver::mismatch(&st, &w));
                 m.iter().for_each(|m| println!("Hinweis: {m}"));
                 Ok(m)
             };
@@ -421,16 +421,19 @@ fn run(cli: Cli) -> Result<()> {
             report(&u.update(&from, &choices, repair, &show)?);
             if let Side::Server = side
                 && let Some(st) = u.state()?
-                && let Some(base) = gameserver::base(&from, &st.reports)
             {
-                // Ein GitHub-Token gehört nicht auf den eigenen Server
-                match std::env::var("PSYCHOSE_TOKEN").ok().filter(|t| !t.starts_with("gh") && !t.starts_with("github_")) {
-                    None => println!("Hinweis: Ohne PSYCHOSE_TOKEN erfahren die Spieler nicht, ob ihre Mods zum Server passen."),
-                    // Der Minecraft-Server startet auch dann, wenn die Meldung nicht ankommt
-                    Some(t) => match gameserver::announce(&base, &t, &gameserver::Running { version: st.version, sequence: st.sequence, mods: st.shared }) {
-                        Ok(()) => println!("Version gemeldet, Spieler sehen einen Hinweis, wenn ihre Mods nicht passen."),
-                        Err(e) => eprintln!("Version nicht gemeldet: {e:#}"),
-                    },
+                let base = gameserver::base(&from, &st.reports);
+                let run = gameserver::Running { version: st.version, sequence: st.sequence, mods: st.shared };
+                // Der Minecraft-Server startet auch dann, wenn hier etwas nicht klappt
+                if let Err(e) = gameserver::mailbox(&u.dir, &u.keys, &run) {
+                    eprintln!("Feedback kommt auf dem Server nicht an: {e:#}");
+                }
+                // Nur mit eigenem Webserver (psychose serve). Ein GitHub-Token gehört nicht auf den eigenen Server.
+                if let Some(base) = base
+                    && let Some(t) = std::env::var("PSYCHOSE_TOKEN").ok().filter(|t| !t.starts_with("gh") && !t.starts_with("github_"))
+                    && let Err(e) = gameserver::announce(&base, &t, &run)
+                {
+                    eprintln!("Version nicht gemeldet: {e:#}");
                 }
             }
         }

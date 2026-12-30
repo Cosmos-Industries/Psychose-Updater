@@ -1,9 +1,9 @@
 //! Passt die installierte Version zum Minecraft-Server? Der Server meldet beim Aktualisieren, was bei ihm läuft.
 //! Es bleibt beim Hinweis, das Spiel startet immer. Ohne Meldung gilt die neueste veröffentlichte Version.
-use crate::{http, location::Location, pack::{Latest, Release, Side}, update::State};
+use crate::{http, link, location::Location, pack::{Latest, Release, Side}, update::State, util::write_atomic};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{collections::{BTreeMap, BTreeSet}, fs, path::Path};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Running {
@@ -38,6 +38,20 @@ pub fn base(from: &Location, reports: &str) -> Option<String> {
     }
 }
 
+const MOD: &[u8] = include_bytes!("../assets/psychose-server.jar");
+pub const MOD_FILE: &str = "mods/psychose-server.jar";
+
+/// Richtet den Briefkasten ein: eine kleine Mod, die auf dem Minecraft-Port Berichte annimmt und die Version nennt.
+pub fn mailbox(dir: &Path, keys: &[String], run: &Running) -> Result<()> {
+    let own = dir.join("psychose-server");
+    write_atomic(&own.join("server.json"), &serde_json::to_vec(run)?)?;
+    write_atomic(&own.join("schluessel.txt"), keys.join("\n").as_bytes())?;
+    if fs::read(dir.join(MOD_FILE)).ok().as_deref() != Some(MOD) {
+        write_atomic(&dir.join(MOD_FILE), MOD)?;
+    }
+    Ok(())
+}
+
 /// Der Minecraft-Server meldet seine Version.
 pub fn announce(base: &str, token: &str, run: &Running) -> Result<()> {
     let (code, body) = http::send(http::Method::Put, &format!("{base}/server"), &[("authorization", &format!("Bearer {token}"))], &serde_json::to_vec(run)?)?;
@@ -52,8 +66,11 @@ fn running(base: &str) -> Result<Running> {
 }
 
 /// `None` heißt: nicht feststellbar, zum Beispiel offline.
-pub fn want(from: &Location, reports: &str, have: u64, latest: Option<&Latest>) -> Option<Want> {
+pub fn want(from: &Location, reports: &str, game: &str, have: u64, latest: Option<&Latest>) -> Option<Want> {
     if let Some(run) = base(from, reports).and_then(|b| running(&b).ok()) {
+        return Some(Want { run, reported: true });
+    }
+    if let Some(run) = Some(game).filter(|g| !g.is_empty()).and_then(|g| serde_json::from_slice(&link::version(g).ok()?).ok()) {
         return Some(Want { run, reported: true });
     }
     let l = latest?;

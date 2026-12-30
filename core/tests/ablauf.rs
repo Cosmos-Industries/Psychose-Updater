@@ -1301,3 +1301,62 @@ fn admin_discord_app_und_feedback() {
 fn walk_text(d: &Path) -> Vec<String> {
     fs::read_dir(d).unwrap().flatten().flat_map(|e| if e.path().is_dir() { walk_text(&e.path()) } else { vec![String::from_utf8_lossy(&fs::read(e.path()).unwrap()).into_owned()] }).collect()
 }
+
+/// Feedback geht über den Minecraft-Port, auch wenn das Pack auf einem Webserver ohne Annahme liegt. Ohne Briefkasten bleibt die Datei.
+#[test]
+fn feedback_ueber_den_minecraft_port() {
+    use std::io::{Read, Write};
+    let mut w = World::new("ordner");
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    w.game.address = l.local_addr().unwrap().to_string();
+    w.publish("1");
+    let d = w.dirs();
+    prism(&d);
+    let (a, _) = app(&w, &d);
+    // Webserver, der nur Dateien ausliefert
+    let web = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", web.server_addr());
+    let dir = w.folder.clone().unwrap();
+    std::thread::spawn(move || {
+        for r in web.incoming_requests() {
+            let f = fs::read(dir.join(r.url().trim_start_matches('/'))).ok().filter(|_| *r.method() == tiny_http::Method::Get);
+            let code = if f.is_some() { 200 } else { 404 };
+            let _ = r.respond(tiny_http::Response::from_data(f.unwrap_or_default()).with_status_code(code));
+        }
+    });
+    a.call("source", json!({"invite": format!("{base}#{}", w.quelle().keys[0])})).unwrap();
+    let got = Arc::new(Mutex::new((true, Vec::<Vec<u8>>::new())));
+    let g = got.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let mut s = s.unwrap();
+            let mut packet = || {
+                let (mut n, mut b) = (0usize, [0u8]);
+                for i in 0..3 {
+                    s.read_exact(&mut b).ok()?;
+                    n |= usize::from(b[0] & 0x7f) << (7 * i);
+                    if b[0] < 0x80 { break }
+                }
+                let mut p = vec![0; n];
+                s.read_exact(&mut p).ok()?;
+                Some(p)
+            };
+            let (Some(hello), Some(p)) = (packet(), packet()) else { continue };
+            assert_eq!((hello[0], *hello.last().unwrap()), (0, 1), "beginnt nicht wie Minecraft");
+            // Minecraft selbst trennt bei unbekannten Paketen
+            if p[0] == 0x50 && g.lock().unwrap().0 {
+                if p[5] == 2 {
+                    g.lock().unwrap().1.push(p);
+                }
+                s.write_all(&[2, 0x50, 0]).unwrap();
+            }
+        }
+    });
+    let f = json!({"topic": "Server", "kind": "wish", "text": "Server, Wunsch: Schafe"});
+    a.call("feedback", f.clone()).map(|r| assert_eq!(r["sent"], true, "{r}")).unwrap();
+    let p = got.lock().unwrap().1.remove(0);
+    assert!(p.starts_with(b"\x50PSY1\x02") && !p.windows(6).any(|x| x == b"Schafe"), "unverschlüsselt");
+    got.lock().unwrap().0 = false;
+    let r = a.call("feedback", f).unwrap();
+    assert!(r["sent"] == false && Path::new(r["file"].as_str().unwrap()).is_file(), "{r}");
+}

@@ -205,14 +205,14 @@ const PAGE={
   reports(){
     const r=S.reports;if(!r)return `<p class="empty">Lädt</p>`;
     return `<div class="head"><div><h1>Berichte</h1><p class="sub">Feedback und Fehlerberichte, die Spieler dir geschickt haben. Zugangsdaten und Benutzernamen sind schon entfernt.</p></div></div>`+
-      (r.err?`<p class="note">${esc(r.err)}</p>`:r.off?`<p class="note">Berichte kommen an, sobald es einen Server mit „psychose serve“ gibt. Trage ihn unter Speicherort ein. Bis dahin bekommen Spieler eine Datei, die sie dir selbst schicken können.</p>`:
+      (r.err?`<p class="note">${esc(r.err)}</p>`:r.off?`<p class="note">Trage unter Speicherort die Adresse eures Minecraft-Servers ein und führe dort den Update-Befehl aus. Danach kommen Berichte über den Minecraft-Port an. Bis dahin bekommen Spieler eine Datei, die sie dir selbst schicken können.</p>`:
       r.list.length?topics(r.list)+`<div class="list">${r.list.filter(x=>S.topic==="Alle"||topicOf(x)===S.topic).map(x=>`<div class="item"><span class="grow"><h3>${esc(x.title)}</h3><p>${esc([x.from,when(x.time),x.cause].filter(Boolean).join(", "))}</p></span><span class="acts">${btn("readReport","Ansehen",{id:x.id})}${btn("doneReport","Erledigt",{id:x.id})}</span></div>`).join("")}</div>`:`<p class="empty">Keine offenen Berichte.</p>`);
   },
   place(){
     const a=S.admin;if(!a)return `<p class="empty">Lädt</p>`;
     const copy=(t,h,p)=>`<div class="item"><span class="grow"><h3>${h}</h3><p>${p}</p><p class="mono">${esc(t)}</p></span>${btn("copy","Kopieren",{text:t})}</div>`;
     return `<div class="head"><div><h1>Speicherort</h1><p class="sub">Von hier laden alle Spieler und der Server das Modpack.</p></div></div>
-    ${a.invite?`<div class="list">${copy(a.invite,"Einladung für Spieler","Diese Zeile fügen sie beim ersten Start ein.")}${copy(a.server,"Befehl für den Minecraft-Server","Vor dem Serverstart ausführen, lädt nur Mods für den Server. Mit PSYCHOSE_TOKEN meldet er seine Version an die Spieler.")}</div>`:""}
+    ${a.invite?`<div class="list">${copy(a.invite,"Einladung für Spieler","Diese Zeile fügen sie beim ersten Start ein.")}${copy(a.server,"Befehl für den Minecraft-Server","Vor dem Serverstart ausführen. Gleicht die Mods ab und richtet den Empfang von Feedback und Fehlerberichten ein.")}</div>`:""}
     <form id="conf"><section class="sec"><h2>Hochladen</h2><div class="list">
     ${field("to","Adresse","github:besitzer/repo oder https://dein-server.de/pack",a.to)}
     ${field("token","Zugang",a.token?"Ist gespeichert und mit deinem Code verschlüsselt.":"GitHub-Token oder PSYCHOSE_TOKEN deines Servers.","",`type="password" placeholder="${a.token?"Unverändert":""}"`)}
@@ -223,7 +223,7 @@ const PAGE={
     <section class="sec"><h2>Minecraft-Server</h2><div class="list">
     ${field("game.address","Adresse","Kommt bei allen in die Serverliste. Mit Port, wenn er nicht 25565 ist. Die Adresse ist im Pack öffentlich lesbar.",a.game.address,'placeholder="mc.example.de"')}${field("game.name","Name","So heißt er in der Serverliste.",a.game.name,'placeholder="Psychose"')}
     ${field("game.restarts","Tägliche Neustarts",`Uhrzeiten mit Komma, zum Beispiel 04:00, 16:00. Zeitzone: ${esc(zone(a))}`,a.game.restarts.join(", "))}</div><p class="small soft" style="margin-top:.6rem">Gilt ab der nächsten Veröffentlichung.</p></section>
-    <section class="sec"><h2>Fehlerberichte</h2><div class="list">${field("reports","Server für Berichte","Nur nötig, wenn das Pack bei GitHub liegt. Gilt ab der nächsten Veröffentlichung.",a.reports||"")}
+    <section class="sec"><h2>Eigener Server für Berichte</h2><div class="list">${field("reports","Server für Berichte","Normalerweise leer lassen: Berichte kommen über euren Minecraft-Server an. Nur mit „psychose serve“ ausfüllen.",a.reports||"")}
     ${field("reports_token","Zugang dafür","","",`type="password"`)}</div></section>
     <section class="sec"><h2>Discord</h2><div class="list">${field("discord","Webhook",a.discord?"Ist gespeichert. Jede neue Version wird dort gemeldet.":"Meldet jede neue Version in eurem Kanal. In Discord unter Kanal bearbeiten, Integrationen.","",`type="password" placeholder="${a.discord?"Unverändert":""}"`)}</div>${a.discord?`<div class="row-btn">${btn("discordOff","Discord abschalten").replace("<button","<button type=\"button\"")}</div>`:""}</section>
     <div class="row-btn"><button class="btn main">Speichern</button></div></form>

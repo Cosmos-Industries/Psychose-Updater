@@ -1,5 +1,5 @@
 name: Release
-# client-v0.1.0-alpha baut die App, server-v0.1.0-alpha das Programm für Server und Admin.
+# client-v0.1.0-alpha baut die App, server-v0.1.0-alpha das Programm für den Server.
 # Ein Release entsteht erst, wenn für beide Systeme alles gebaut und getestet ist.
 on:
   push:

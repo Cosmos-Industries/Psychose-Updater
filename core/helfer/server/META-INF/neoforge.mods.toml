@@ -1,0 +1,9 @@
+modLoader = "javafml"
+loaderVersion = "[1,)"
+license = "All Rights Reserved"
+
+[[mods]]
+modId = "psychose_server"
+version = "1.0.0"
+displayName = "Psychose Server"
+description = "Nimmt Feedback und Fehlerberichte über den Minecraft-Port an. Nur für den Server."

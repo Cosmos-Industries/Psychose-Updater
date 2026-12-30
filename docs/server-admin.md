@@ -21,65 +21,35 @@ Alles im Modpack ist für jeden lesbar, auch die Configs und die Serveradresse. 
 
 ## 3. Minecraft-Server
 
-Den Befehl aus der App („Befehl für den Minecraft-Server“) ins Startskript setzen, vor den eigentlichen Start:
+Das ist der einzige Schritt auf dem Server. Den Befehl aus der App („Befehl für den Minecraft-Server“) ins Startskript setzen, vor den eigentlichen Start:
 
 ```bash
 ./psychose update --side server --dir /pfad/zum/server --from github:besitzer/psychose-pack --key OEFFENTLICHER_SCHLUESSEL || echo "Update nicht möglich, starte mit der alten Version"
 ```
 
+Er macht zwei Dinge:
+
+- **Abgleich:** Er holt die Mods für den Server.
+- **Briefkasten:** Er legt die kleine Mod `psychose-server.jar` dazu. Sie nimmt Feedback und Fehlerberichte an und nennt den Apps die Version des Servers.
+
+Der Briefkasten nutzt den normalen Minecraft-Port, also dieselbe Verbindung, über die auch gespielt wird. Ein Tunnel oder eine Firewall braucht deshalb **keine weitere Freigabe**. Die Berichte sind für dich verschlüsselt, auch der Server kann sie nicht lesen. Du findest sie in der App unter „Berichte“.
+
+Gut zu wissen:
+
 - Beim ersten Mal vorher eine Kopie des Serverordners machen. Der Updater hebt ersetzte Mods auf, sichert aber **nicht** die Welt.
 - NeoForge installiert der Befehl nicht. Er nennt die nötige Version.
 - Die Neustarts macht weiter euer Server selbst. Die Zeiten in der App sind nur die Anzeige für die Spieler.
+- Läuft euer Server nicht auf Port 25565, gehört der Port zur Adresse in der App, zum Beispiel `mc.example.de:25570`. Das gilt auch, wenn die Domain den Port über einen SRV-Eintrag versteckt.
+- Steht im Tunnel ein Proxy wie Velocity oder BungeeCord, kommt Feedback nicht durch, weil der selbst auf Anfragen antwortet. Ein reiner TCP-Tunnel ist in Ordnung.
+- Ist der Server aus, bekommt der Spieler eine Datei, die er dir schicken kann.
 
-## 4. Berichte und Feedback (empfohlen)
-
-Dafür läuft `psychose serve` dauerhaft auf eurem Server. Ohne das bekommen Spieler nur eine Datei, die sie dir selbst schicken.
-
-Einen langen zufälligen Token ausdenken, mindestens 24 Zeichen, und in `/etc/psychose.env` ablegen, lesbar nur für root:
-
-```
-PSYCHOSE_TOKEN=hier-der-lange-zufaellige-token
-```
-
-`/etc/systemd/system/psychose.service`:
-
-```ini
-[Unit]
-Description=Psychose Berichte
-After=network-online.target
-
-[Service]
-EnvironmentFile=/etc/psychose.env
-ExecStart=/opt/psychose/psychose serve --dir /var/lib/psychose --key OEFFENTLICHER_SCHLUESSEL
-DynamicUser=yes
-StateDirectory=psychose
-Restart=on-failure
-
-[Install]
-WantedBy=multi-user.target
-```
-
-```bash
-systemctl enable --now psychose
-```
-
-Davor gehört ein Webserver mit https, zum Beispiel Caddy:
-
-```
-berichte.example.de {
-    reverse_proxy 127.0.0.1:8787
-}
-```
-
-In der App unter „Speicherort“, „Server für Berichte“ die Adresse und denselben Token eintragen und einmal neu veröffentlichen. Mit `PSYCHOSE_TOKEN` im Startskript aus Schritt 3 meldet der Server außerdem seine Version. Dann sehen die Spieler, wenn ihre Mods nicht passen.
-
-## 5. Neue Version der App verteilen
+## 4. Neue Version der App verteilen
 
 Die Dateien `-setup.exe` und `.AppImage` aus dem Client-Release laden und in der App unter „Speicherort“, „App für die Spieler“ auswählen. Installierte Apps erneuern sich danach von selbst. Dort stehen auch die Download-Links für neue Spieler.
 
 Ein Rückgang auf eine ältere App ist nicht vorgesehen, dafür braucht es eine neue Nummer.
 
-## 6. Discord (freiwillig)
+## 5. Discord (freiwillig)
 
 In Discord beim Kanal unter Integrationen einen Webhook anlegen und in der App unter „Speicherort“ eintragen. Jede neue Version des Modpacks wird dort gemeldet.
 
@@ -88,8 +58,7 @@ In Discord beim Kanal unter Integrationen einen Webhook anlegen und in der App u
 | Was | Wo | Geschützt durch |
 |---|---|---|
 | Admin-Schlüssel | nur auf deinem PC | deinen Code |
-| GitHub-Token, Webhook, Zugang für Berichte | nur auf deinem PC | den Admin-Schlüssel |
-| `PSYCHOSE_TOKEN` | nur auf dem Server | Rechte der Datei, nur root |
+| GitHub-Token, Webhook | nur auf deinem PC | den Admin-Schlüssel |
 
 Nichts davon steht im Programm, in einem Repo oder in der Einladung. Der Schlüssel in der Einladung ist der öffentliche Teil und darf jeder sehen. Ist ein Zugang doch einmal öffentlich geworden: sofort sperren und neu anlegen, Löschen allein reicht nicht.
 
@@ -99,5 +68,6 @@ Nichts davon steht im Programm, in einem Repo oder in der Einladung. Der Schlüs
 |---|---|
 | „… ist privat“ | Das Pack-Repo muss öffentlich sein |
 | „verweigert den Zugriff“ | Der Token hat kein Schreibrecht auf „Contents“ oder ist abgelaufen |
+| „Der Server kennt deinen Admin-Schlüssel nicht“ | Im Befehl aus Schritt 3 steht ein anderer Schlüssel, oder der Server wurde seitdem nicht neu gestartet |
 | Spieler sehen die neue Version nicht | GitHub braucht bis zu 5 Minuten |
 | Eine Mod ist nicht bei Modrinth | In „Veröffentlichen“ entscheiden: Link, selbst hochladen (nur mit Erlaubnis) oder nicht mitliefern |

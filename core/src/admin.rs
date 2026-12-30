@@ -1,5 +1,5 @@
 //! Admin-Bereich der App: Schlüssel entsperren, Instanz vergleichen, veröffentlichen.
-use crate::{appupdate, discord, engine::{Engine, parse_invite}, history, http, launchers::*, location::Location, pack::Change, publish::*, sign, status::GameServer, step::Step, update::read_json, util::*};
+use crate::{appupdate, discord, engine::{Engine, parse_invite}, history, http, launchers::*, link, location::Location, pack::Change, publish::*, sign, status::GameServer, step::Step, update::read_json, util::*};
 use anyhow::{Context, Result, bail};
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -223,16 +223,47 @@ impl Engine {
             }
             "app_publish" => self.publish_app(&key, v),
             "reports" => {
-                let Some((base, auth)) = self.report_box()? else { return Ok(json!({"off": true})) };
-                let (code, body) = http::send(http::Method::Get, &format!("{base}/berichte"), &[("authorization", &auth)], &[])?;
-                match code {
-                    200 => Ok(json!({"list": serde_json::from_slice::<Value>(&body)?})),
-                    401 => bail!("Der Server lehnt den Zugang ab"),
-                    _ => Ok(json!({"off": true})),
+                // Berichte können an beiden Orten liegen, das Kürzel sagt beim Öffnen, an welchem
+                let mut list: Option<Vec<Value>> = None;
+                if let Some((base, auth)) = self.report_box()? {
+                    let (code, body) = http::send(http::Method::Get, &format!("{base}/berichte"), &[("authorization", &auth)], &[])?;
+                    match code {
+                        200 => list = Some(serde_json::from_slice(&body)?),
+                        401 => bail!("Der Server lehnt den Zugang ab"),
+                        _ => {}
+                    }
                 }
+                let game = self.rules()?.server.address;
+                if !game.is_empty() {
+                    match link::list(&game, &key) {
+                        Ok(Some(l)) => {
+                            let more = l.iter().map(|e| {
+                                let mut v = serde_json::to_value(e)?;
+                                v["id"] = format!("mc-{}", e.id).into();
+                                Ok(v)
+                            });
+                            list.get_or_insert_default().extend(more.collect::<Result<Vec<_>>>()?);
+                        }
+                        Err(e) if list.is_none() => return Err(e),
+                        _ => {}
+                    }
+                }
+                Ok(list.map_or(json!({"off": true}), |mut l| {
+                    l.sort_by_key(|x| std::cmp::Reverse(x["time"].as_u64()));
+                    json!({"list": l})
+                }))
             }
             "report" | "report_done" => {
-                let id = v["id"].as_str().filter(|i| !i.is_empty() && i.chars().all(|c| c.is_ascii_hexdigit())).context("Ungültiger Bericht")?;
+                let id = v["id"].as_str().unwrap_or_default();
+                if let Some(id) = id.strip_prefix("mc-") {
+                    let game = self.rules()?.server.address;
+                    if name == "report" {
+                        return Ok(json!({"text": link::get(&game, &key, id)?}));
+                    }
+                    link::delete(&game, &key, id)?;
+                    return Ok(json!({}));
+                }
+                let id = Some(id).filter(|i| !i.is_empty() && i.chars().all(|c| c.is_ascii_hexdigit())).context("Ungültiger Bericht")?;
                 let (base, auth) = self.report_box()?.context("Kein Server für Berichte")?;
                 let m = if name == "report" { http::Method::Get } else { http::Method::Delete };
                 let (code, body) = http::send(m, &format!("{base}/berichte/{id}"), &[("authorization", &auth)], &[])?;

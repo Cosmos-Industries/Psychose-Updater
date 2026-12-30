@@ -52,6 +52,8 @@ Danach beendet sich der Updater. Nur wer „Im Hintergrund aktuell halten“ ein
 
 Unter Einstellungen kann jeder Spieler einen Wunsch, ein Lob oder ein Problem schicken, mit einer Kategorie: Server, Modpack, Updater, Launcher oder Sonstiges. Technische Angaben gehen nur bei „Problem“ mit, das Minecraft-Log nur auf Wunsch. Der Text ist vorher zu sehen. Der Admin filtert die Nachrichten unter „Berichte“ nach Kategorie.
 
+Der Weg zum Admin führt über den Minecraft-Port. Die App beginnt wie eine Statusabfrage, die Mod `psychose-server.jar` erkennt die Nachricht und legt sie ab. Alles andere reicht sie unverändert an Minecraft weiter. So braucht der Tunnel keinen weiteren Port. Weil dieser Weg kein https hat, verschlüsselt die App jeden Bericht für den Admin.
+
 ### Neue Versionen der App
 
 Sie liegen neben dem Modpack und sind mit demselben Admin-Schlüssel unterschrieben. Die App lädt sie im Hintergrund und installiert sie, sobald das Fenster zu ist, oder sofort auf Knopfdruck. Klappt das einmal nicht, versucht sie es nur noch auf Wunsch. Das deb-Paket zeigt nur einen Hinweis.

@@ -6,6 +6,7 @@ pub mod engine;
 pub mod gameserver;
 pub mod history;
 pub mod http;
+pub mod link;
 pub mod location;
 pub mod pack;
 pub mod play;

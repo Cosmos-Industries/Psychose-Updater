@@ -1,4 +1,4 @@
-Das Programm `psychose` für den Minecraft-Server und den Admin. **Alpha:** Unter Linux durchgespielt.
+Das Programm `psychose` für den Minecraft-Server. Es gleicht die Mods ab und richtet den Empfang von Feedback und Fehlerberichten über den Minecraft-Port ein. **Alpha:** Unter Linux durchgespielt.
 
 | Datei | Für |
 |---|---|

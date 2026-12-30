@@ -40,6 +40,16 @@ cd app && npx @tauri-apps/cli@2 build
 
 Mit `PSYCHOSE_DEFAULT_FROM` und `PSYCHOSE_DEFAULT_KEYS` beim Bauen ist das Modpack schon eingetragen, dann brauchen die Spieler keine Einladung. Fertige Pakete für Tests hängen auf GitHub am Workflow „App“.
 
+## Schutz vor Geheimnissen
+
+Einmal je Rechner einschalten, danach verhindert git Commits und Pushes mit Tokens, Webhooks oder Schlüsseln:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+GitHub sucht zusätzlich in jedem Pull Request, dann läge das Geheimnis aber schon dort.
+
 ## Neue Version herausgeben
 
 1. Nummer in `app/Cargo.toml` und `app/Cargo.lock` (App) oder `core/Cargo.toml` und den beiden `Cargo.lock` (Server) erhöhen, zum Beispiel auf `0.1.1`.

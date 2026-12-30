@@ -1,5 +1,5 @@
 //! Steuerung der App: ein Befehl mit JSON rein, JSON raus. Läuft ohne Fenster und ist deshalb vollständig testbar.
-use crate::{appupdate, gameserver::{Want, mismatch, want}, admin::Admin, history, http, launchers::*, location::Location, pack::{Entry, Latest, Release, Side}, play, problem::{self, Fix, Problem, Source}, report, setup::*, status::{self, GameServer}, step::Step, transfer::What, update::{Report, game_running, mod_field, read_json}, util::*};
+use crate::{appupdate, gameserver::{Want, mismatch, want}, admin::Admin, history, http, launchers::*, link, location::Location, pack::{Entry, Latest, Release, Side}, play, problem::{self, Fix, Problem, Source}, report, setup::*, status::{self, GameServer}, step::Step, transfer::What, update::{Report, game_running, mod_field, read_json}, util::*};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -596,7 +596,13 @@ impl Engine {
             Ok(Location::Web { base }) => Some(base),
             _ => None,
         });
-        let sent = base.map(|b| report::send(&b, text));
+        let mut sent = base.map(|b| report::send(&b, text));
+        if !matches!(sent, Some(Ok(true)))
+            && let Some(game) = self.pack().map(|p| p.game.address).filter(|a| !a.is_empty())
+            && let Some(q) = self.quelle()
+        {
+            sent = Some(link::report(&game, &q.keys, text));
+        }
         if let Some(Ok(true)) = sent {
             return Ok(json!({"sent": true}));
         }
@@ -770,7 +776,7 @@ impl Engine {
         for (i, q) in installs {
             let (Ok(from), Ok(Some(st))) = (q.from.parse(), updater(&self.dirs, &i.dir, &[]).state()) else { continue };
             let latest = sources.get(&q.from).and_then(|r| r.as_ref().ok()).map(|r| &r.1);
-            let Some(w) = want(&from, &st.reports, st.sequence, latest) else { continue };
+            let Some(w) = want(&from, &st.reports, &st.listed, st.sequence, latest) else { continue };
             let text = mismatch(&st, &w);
             let before = self.live().wants.get(&i.dir).and_then(|w| w.1.clone());
             if text.is_some() && text != before {

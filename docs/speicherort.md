@@ -90,7 +90,7 @@ Am besten im Startskript vor dem eigentlichen Start:
 psychose update --side server --dir /pfad/zum/server --from github:besitzer/repo --key OEFFENTLICHER_SCHLUESSEL
 ```
 
-Danach meldet der Befehl, welche Version auf dem Server läuft. Dafür braucht er `PSYCHOSE_TOKEN`, denselben wie `psychose serve`. Liegt das Pack bei GitHub, geht die Meldung an die Adresse für Fehlerberichte.
+Der Befehl legt auch die Mod `psychose-server.jar` in den Server. Sie nennt den Apps über den Minecraft-Port die Version des Servers.
 
 **Hinweis, wenn etwas nicht passt.** Weicht beim Spieler eine Mod ab, die Client und Server beide brauchen, nennt der Updater sie und sagt, wer hinterherhängt. Reine Client- oder Server-Mods, optionale Mods und Configs zählen nicht. Gesperrt wird nichts, Einzelspieler geht immer. Ohne Meldung vergleicht er mit der neuesten veröffentlichten Version.
 
@@ -112,4 +112,6 @@ zone = "Europe/Berlin"
 
 ## Fehlerberichte und Feedback
 
-`psychose serve` nimmt Fehlerberichte und Feedback der Spieler an, höchstens 200 Stück mit je 512 KB. Lesen kann sie nur der Admin, in der App unter „Berichte“. Liegt das Pack bei GitHub, trägt der Admin unter „Speicherort“ einen Server für Berichte ein (`reports` in `pack-regeln.toml`). Ohne Server speichert die App den Bericht als Datei, die der Spieler selbst verschickt.
+Sie kommen über den Minecraft-Port beim Server an, siehe [Anleitung für den Server-Admin](server-admin.md#3-minecraft-server). Aufgehoben werden höchstens 200 Stück mit je 512 KB. Lesen kann sie nur der Admin, in der App unter „Berichte“.
+
+Wer `psychose serve` nutzt, kann sie auch dorthin schicken lassen. Dann kommen Adresse und Token in der App unter „Eigener Server für Berichte“ hin. Erreicht die App keinen der beiden Wege, bekommt der Spieler eine Datei zum Weitergeben.

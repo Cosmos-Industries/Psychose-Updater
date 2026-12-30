@@ -6,6 +6,7 @@ use std::{fs, io::Read, net::SocketAddr, path::PathBuf, sync::{Arc, Mutex}, time
 use tiny_http::{Header, Method, Request, Response, Server};
 
 const MAX: u64 = 512 << 20;
+const MAX_INDEX: u64 = 4 << 20;
 /// Fehlerberichte darf jeder Spieler schicken, deshalb sind Größe, Zahl und Tempo begrenzt.
 const REPORTS: usize = 200;
 const PER_HOUR: usize = 40;
@@ -60,7 +61,7 @@ impl Host {
             let _ = rq.respond(Response::from_string(text).with_status_code(code).with_header(Header::from_bytes("Cache-Control", "no-store").unwrap()));
             return;
         }
-        let allowed = |p: &str| p == "latest.json" || p == appupdate::INDEX || p.starts_with("app/") || p.starts_with("versions/") || p.starts_with("files/");
+        let allowed = |p: &str| p == "latest.json" || p == appupdate::INDEX || ["app/", "versions/", "files/"].iter().any(|d| p.starts_with(d));
         let path = decode(&path).ok().filter(|p| allowed(p));
         let res = match (rq.method().clone(), path) {
             (Method::Get | Method::Head, Some(p)) => match fs::File::open(self.dir.join(&p)) {
@@ -162,13 +163,42 @@ impl Host {
         given.is_some_and(|g| sha256(g.as_bytes()) == sha256(self.token.as_bytes()))
     }
 
+    /// Schreibt direkt auf die Platte, denn daneben läuft oft ein Minecraft-Server, der den Speicher braucht.
+    fn store_file(&self, rq: &mut Request, path: &str) -> Result<()> {
+        let tmp = self.dir.join(format!("upload-{}.tmp", random_hex(6)?));
+        let mut run = || -> Result<()> {
+            let mut out = fs::File::create(&tmp)?;
+            if std::io::copy(&mut rq.as_reader().take(MAX + 1), &mut out)? > MAX {
+                bail!("Datei ist zu groß");
+            }
+            out.sync_all()?;
+            let _one = self.write.lock().unwrap_or_else(|e| e.into_inner());
+            let file = self.dir.join(path);
+            if file.exists() {
+                // Gleicher Inhalt ist ein wiederholter Versuch nach Verbindungsabbruch
+                if digest_file("sha256", &file)? != digest_file("sha256", &tmp)? {
+                    bail!("{path} gibt es schon, veröffentlichte Dateien ändern sich nicht");
+                }
+                return Ok(());
+            }
+            fs::create_dir_all(file.parent().context("Pfad ohne Ordner")?)?;
+            Ok(fs::rename(&tmp, &file)?)
+        };
+        let res = run();
+        let _ = fs::remove_file(&tmp);
+        res
+    }
+
     fn store(&self, rq: &mut Request, path: &str) -> Result<()> {
         if rq.body_length().is_some_and(|l| l as u64 > MAX) {
             bail!("Datei ist zu groß");
         }
+        if path != "latest.json" && path != appupdate::INDEX {
+            return self.store_file(rq, path);
+        }
         let mut data = Vec::new();
-        rq.as_reader().take(MAX + 1).read_to_end(&mut data)?;
-        if data.len() as u64 > MAX {
+        rq.as_reader().take(MAX_INDEX + 1).read_to_end(&mut data)?;
+        if data.len() as u64 > MAX_INDEX {
             bail!("Datei ist zu groß");
         }
         let _one = self.write.lock().unwrap_or_else(|e| e.into_inner());
@@ -186,12 +216,6 @@ impl Host {
             }
             if let Some(f) = new.files.values().find(|f| !appupdate::check(&self.dir.join(&f.path), f)) {
                 bail!("{} fehlt oder passt nicht", f.path);
-            }
-            return write_atomic(&file, &data);
-        }
-        if path != "latest.json" {
-            if old.is_some() {
-                bail!("{path} gibt es schon, veröffentlichte Dateien ändern sich nicht");
             }
             return write_atomic(&file, &data);
         }

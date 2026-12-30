@@ -270,12 +270,15 @@ impl Release {
     }
 }
 
-/// Verarbeitet eine Liste mit bis zu 6 Downloads gleichzeitig, die Reihenfolge bleibt erhalten.
+/// Ein Modpack besteht aus vielen kleinen Dateien, da zählt vor allem die Wartezeit je Anfrage.
+pub const LINES: usize = 12;
+
+/// Verarbeitet eine Liste mit mehreren Downloads gleichzeitig, die Reihenfolge bleibt erhalten.
 pub fn parallel<T: Sync, R: Send>(list: &[T], f: impl Fn(&T) -> Result<R> + Sync) -> Result<Vec<R>> {
     use std::sync::{Mutex, atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}};
     let (next, failed, out) = (AtomicUsize::new(0), AtomicBool::new(false), Mutex::new(Vec::new()));
     std::thread::scope(|s| {
-        for _ in 0..list.len().min(6) {
+        for _ in 0..list.len().min(LINES) {
             s.spawn(|| {
                 while !failed.load(Relaxed) {
                     let i = next.fetch_add(1, Relaxed);
