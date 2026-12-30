@@ -156,7 +156,7 @@ pub struct Meta {
     /// neueste Version zuerst
     pub changelog: Vec<Entry>,
     pub mods: Vec<ModInfo>,
-    /// Configs, die auch geänderte Dateien des Spielers ersetzen
+    /// Configs, die auf dem Server auch geänderte Dateien ersetzen
     #[serde(default)]
     pub force: BTreeSet<String>,
     /// Prüfsummen der mitgelieferten Dateien, für den Vergleich mit der nächsten Version
@@ -175,6 +175,13 @@ pub struct Item {
     /// Mod oder Ressourcenpaket aus einer *.pw.toml, sonst Config
     pub managed: Option<ModFile>,
     pub preserve: bool,
+}
+
+impl Item {
+    /// Name für Meldungen
+    pub fn name(&self) -> &str {
+        self.managed.as_ref().map_or(&self.path, |m| &m.name)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -244,7 +251,7 @@ impl Release {
             safe_rel(&i.path)?;
             let low = i.path.to_lowercase();
             let top = low.split('/').next().unwrap_or("");
-            if matches!(top, ".psychose" | "saves" | "world" | "screenshots" | "options.txt" | "servers.dat") {
+            if matches!(top, ".psychose" | "saves" | "world" | "screenshots" | "options.txt" | "optionsof.txt" | "optionsshaders.txt" | "servers.dat" | "journeymap" | "xaero") {
                 bail!("Das Pack darf {} nicht verändern", i.path);
             }
             if !seen.insert(low) {

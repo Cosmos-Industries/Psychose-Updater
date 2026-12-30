@@ -21,7 +21,7 @@ pub struct Rules {
     pub include: Vec<String>,
     #[serde(default)]
     pub exclude: Vec<String>,
-    /// Muster für Configs, die auch geänderte Dateien der Spieler ersetzen
+    /// Muster für Configs, die auf dem Server auch geänderte Dateien ersetzen
     #[serde(default)]
     pub force: Vec<String>,
     /// öffentliche Schlüssel weiterer Admins

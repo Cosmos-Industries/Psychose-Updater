@@ -6,7 +6,7 @@ neoforge = "21.1.0" # bitte die Version aus deiner Instanz eintragen
 # Was neben den Mods mitgeliefert wird. Alles davon ist öffentlich lesbar, also keine Dateien mit Passwörtern oder Tokens.
 include = ["config"]
 exclude = ["*.bak", "*.log"]
-# Diese Dateien ersetzen auch Änderungen der Spieler
+# Diese Dateien ersetzen auf dem Server auch geänderte Configs. Bei Spielern bleibt deren Fassung immer erhalten.
 force = []
 # Öffentliche Schlüssel weiterer Admins
 admins = []

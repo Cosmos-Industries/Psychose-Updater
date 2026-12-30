@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use psychose::{location::Location, pack::Side, publish::*, serve::Host, sign, update::Updater};
-use std::{collections::BTreeMap, io::{IsTerminal, Write}, path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
+use psychose::{launchers::*, location::Location, pack::Side, publish::*, serve::Host, setup::*, sign, step::Step, transfer::{What, transfer}, update::{Report, Updater}};
+use std::{collections::BTreeMap, io::{IsTerminal, Write}, path::{Path, PathBuf}, sync::Mutex, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 /// Psychose Updater
 #[derive(Parser)]
@@ -23,13 +23,65 @@ struct Source {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Pack in einem Spielordner installieren oder aktualisieren
+    /// Installierte Launcher anzeigen
+    Launchers,
+    /// Psychose in einem Launcher einrichten
+    Setup {
+        #[command(flatten)]
+        source: Source,
+        #[arg(long, value_enum)]
+        launcher: Option<Kind>,
+        /// Vorhandenen Spielordner übernehmen, Einstellungen und Tasten bleiben
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Datenordner des Launchers, falls er nicht gefunden wird
+        #[arg(long)]
+        data: Option<PathBuf>,
+        /// So viele Minuten auf den Import im Launcher warten
+        #[arg(long, default_value_t = 10)]
+        wait: u64,
+        /// Optionale Mod einschalten
+        #[arg(long)]
+        with: Vec<String>,
+    },
+    /// In einen anderen Launcher umziehen. Die alte Instanz bleibt liegen.
+    Move {
+        #[arg(long, value_enum)]
+        from: Kind,
+        #[arg(long, value_enum)]
+        to: Kind,
+        #[arg(long)]
+        no_worlds: bool,
+        #[arg(long)]
+        no_settings: bool,
+        #[arg(long)]
+        no_mods: bool,
+        #[arg(long)]
+        no_screenshots: bool,
+        /// Alte Instanz weiter aktualisieren
+        #[arg(long)]
+        keep: bool,
+        #[arg(long, default_value_t = 10)]
+        wait: u64,
+    },
+    /// Psychose in einem Launcher nicht mehr aktualisieren. Es wird nichts gelöscht.
+    Drop {
+        #[arg(long, value_enum)]
+        launcher: Kind,
+    },
+    /// Wird vom Launcher vor dem Spielstart aufgerufen
+    #[command(hide = true)]
+    BeforeStart {
+        #[arg(long, env = "INST_MC_DIR")]
+        dir: PathBuf,
+    },
+    /// Alle eingerichteten Launcher aktualisieren, mit --dir nur einen Ordner
     Update {
         #[command(flatten)]
         source: Source,
         /// Spielordner der Instanz oder Ordner des Servers
         #[arg(long)]
-        dir: PathBuf,
+        dir: Option<PathBuf>,
         #[arg(long, value_enum, default_value = "client")]
         side: Side,
         /// Optionale Mod einschalten
@@ -119,39 +171,193 @@ fn main() {
     }
 }
 
-fn run(cli: Cli) -> Result<()> {
-    match cli.cmd {
-        Cmd::Update { source, dir, side, with, without, repair } => {
-            let (from, keys) = source.open()?;
-            let cache = dirs::cache_dir().context("Kein Ordner für Zwischenspeicher")?.join("psychose-updater");
-            let choices: BTreeMap<String, bool> = with.into_iter().map(|m| (m, true)).chain(without.into_iter().map(|m| (m, false))).collect();
-            let tty = std::io::stderr().is_terminal();
-            let u = Updater { dir, cache, side, keys };
-            let r = u.update(&from, &choices, repair, &|n, all, bytes| {
-                if tty && all > 0 {
-                    eprint!("\r{n} von {all} Dateien, {} MB ", bytes >> 20);
-                }
-            })?;
-            if tty {
-                eprintln!();
+/// Zeigt, was gerade passiert: im Terminal in einer Zeile, sonst (Log des Launchers) als Liste.
+fn show(s: Step) {
+    static LAST: Mutex<usize> = Mutex::new(0);
+    let mut last = LAST.lock().unwrap();
+    let text = s.to_string();
+    if !std::io::stderr().is_terminal() {
+        println!("{text}");
+        return;
+    }
+    let text: String = text.chars().take(110).collect();
+    let len = text.chars().count();
+    eprint!("\r{text}{}", " ".repeat(last.saturating_sub(len)));
+    *last = len;
+    if s.total == 0 || s.done == s.total {
+        eprintln!();
+        *last = 0;
+    }
+}
+
+fn report(r: &Report) {
+    if r.current || r.skipped {
+        println!("Version {} ist installiert{}", r.version, if r.skipped { ", die neuere wurde zurückgerollt und bleibt aus" } else { " und aktuell" });
+        return;
+    }
+    println!("Version {} ist installiert", r.version);
+    for (title, list) in [("Neu", &r.added), ("Ersetzt", &r.replaced), ("Entfernt", &r.removed), ("Deine Änderung bleibt", &r.kept), ("Gesichert in .psychose/konflikte", &r.conflicts), ("Achtung, doppelte Mod", &r.duplicates)] {
+        for x in list {
+            println!("{title}: {x}");
+        }
+    }
+    if let Some(v) = r.versions.get("neoforge") {
+        println!("Braucht NeoForge {v}");
+    }
+}
+
+/// NeoForge-Version im Launcher nachziehen, wenn die Instanz bekannt ist
+fn after(dirs: &Dirs, dir: &Path, r: &Report) -> Result<()> {
+    let dir = dir.canonicalize()?;
+    if let Some(i) = dirs.registry()?.installs.iter().find(|i| i.dir.canonicalize().is_ok_and(|d| d == dir))
+        && let Some(hint) = ensure_loader(i, &r.versions, NEOFORGE, dirs, &show)?
+    {
+        println!("Hinweis: {hint}");
+    }
+    Ok(())
+}
+
+fn choose(dirs: &Dirs, kind: Option<Kind>, data: Option<PathBuf>) -> Result<Launcher> {
+    if let Some(d) = data {
+        let k = kind.context("Zu --data gehört auch --launcher")?;
+        return Launcher::at(k, &d, false).with_context(|| format!("In {} liegt kein {}", d.display(), k.name()));
+    }
+    let mut found = dirs.detect();
+    found.retain(|l| kind.is_none_or(|k| k == l.kind));
+    match found.len() {
+        1 => Ok(found.remove(0)),
+        0 => bail!("{} nicht gefunden. Mit --data den Ordner des Launchers oder mit --dir einen Spielordner angeben.", kind.map_or("Launcher", |k| k.name())),
+        _ if kind.is_some() => Ok(found.remove(0)),
+        _ => bail!("Mehrere Launcher gefunden: {}. Bitte mit --launcher auswählen.", found.iter().map(|l| l.kind.name()).collect::<Vec<_>>().join(", ")),
+    }
+}
+
+fn finish(o: Outcome, exe: &Path) {
+    match o {
+        Outcome::Done(i, r) => {
+            report(&r);
+            println!("Eingerichtet im {}: {}", i.launcher.name(), i.dir.display());
+            if i.launcher.own_hook() {
+                println!("Für Updates vor jedem Spielstart diesen Befehl in den Einstellungen der Instanz als Startbefehl (Pre-launch) eintragen:");
+                println!("\"{}\" before-start --dir \"{}\"", exe.display(), i.dir.display());
             }
-            if r.current || r.skipped {
-                println!("Version {} ist installiert{}", r.version, if r.skipped { ", die neuere wurde zurückgerollt und bleibt aus" } else { " und aktuell" });
+        }
+        Outcome::Import(f) => println!("Importiere diese Datei im Launcher und starte die Einrichtung danach noch einmal:\n{}", f.display()),
+    }
+}
+
+fn run(cli: Cli) -> Result<()> {
+    let dirs = &Dirs::system()?;
+    match cli.cmd {
+        Cmd::Launchers => {
+            let (found, reg) = (dirs.detect(), dirs.registry()?);
+            if found.is_empty() {
+                println!("Kein Launcher gefunden");
+            }
+            for l in found {
+                let here = reg.installs.iter().any(|i| i.data == l.data);
+                println!("{:<24}{}{}", l.kind.name(), l.data.display(), if here { "  (eingerichtet)" } else { "" });
+            }
+            for i in reg.installs.iter().filter(|i| i.data.as_os_str().is_empty()) {
+                println!("{:<24}{}  (eingerichtet)", i.launcher.name(), i.dir.display());
+            }
+        }
+        Cmd::Setup { source, launcher, dir, data, wait, with } => {
+            let from = source.from.clone();
+            let (_, keys) = source.open()?;
+            let s = Setup { dirs, quelle: Quelle { from, keys, paused: false }, choices: with.into_iter().map(|m| (m, true)).collect(), progress: &show, neoforge: NEOFORGE, exe: install_self(dirs)? };
+            let out = match dir {
+                Some(d) => s.adopt(launcher.unwrap_or(Kind::Andere), &d)?,
+                None => s.run(&choose(dirs, launcher, data)?, Duration::from_secs(wait * 60))?,
+            };
+            finish(out, &s.exe);
+        }
+        Cmd::Move { from, to, no_worlds, no_settings, no_mods, no_screenshots, keep, wait } => {
+            let reg = dirs.registry()?;
+            let old = reg.installs.iter().find(|i| i.launcher == from).with_context(|| format!("Im {} ist Psychose nicht eingerichtet", from.name()))?.clone();
+            let mut quelle = Quelle::read(&old.dir)?;
+            let a = updater(dirs, &old.dir, &quelle.keys);
+            let s = Setup { dirs, quelle: Quelle { paused: false, ..quelle.clone() }, choices: a.choices()?, progress: &show, neoforge: NEOFORGE, exe: install_self(dirs)? };
+            let new = match s.run(&choose(dirs, Some(to), None)?, Duration::from_secs(wait * 60))? {
+                Outcome::Done(i, _) => i,
+                out => {
+                    finish(out, &s.exe);
+                    println!("Danach den Umzug noch einmal starten.");
+                    return Ok(());
+                }
+            };
+            let what = What { worlds: !no_worlds, settings: !no_settings, mods: !no_mods, screenshots: !no_screenshots };
+            let m = transfer(&a, &updater(dirs, &new.dir, &quelle.keys), what, &show)?;
+            m.skipped.iter().for_each(|x| println!("Gibt es dort schon, nicht überschrieben: {x}"));
+            if !keep {
+                quelle.paused = true;
+                quelle.write(&old.dir)?;
+                let mut reg = dirs.registry()?;
+                reg.installs.retain(|i| i.dir != old.dir);
+                dirs.save(&reg)?;
+            }
+            println!("Umgezogen nach {}. Die alte Instanz liegt noch in {}", to.name(), old.dir.display());
+        }
+        Cmd::Drop { launcher } => {
+            let mut reg = dirs.registry()?;
+            let i = reg.installs.iter().position(|i| i.launcher == launcher).with_context(|| format!("Im {} ist Psychose nicht eingerichtet", launcher.name()))?;
+            let i = reg.installs.remove(i);
+            if i.dir.is_dir() {
+                Quelle { paused: true, ..Quelle::read(&i.dir)? }.write(&i.dir)?;
+            }
+            dirs.save(&reg)?;
+            println!("{} bekommt keine Updates mehr. Die Dateien liegen weiter in {}", launcher.name(), i.dir.display());
+        }
+        Cmd::BeforeStart { dir } => {
+            // Ein Fehler beim Update darf das Spielen mit der alten Version nicht verhindern
+            let q = Quelle::read(&dir)?;
+            if q.paused {
                 return Ok(());
             }
-            println!("Version {} ist installiert", r.version);
-            for (title, list) in [("Neu", &r.added), ("Ersetzt", &r.replaced), ("Entfernt", &r.removed), ("Deine Änderung bleibt", &r.kept), ("Gesichert in .psychose/konflikte", &r.conflicts)] {
-                for x in list {
-                    println!("{title}: {x}");
+            let u = updater(dirs, &dir, &q.keys);
+            let res = q.from.parse().and_then(|l| u.update(&l, &BTreeMap::new(), false, &show));
+            match res {
+                Ok(r) => after(dirs, &dir, &r)?,
+                Err(e) if u.state()?.is_some() => println!("Kein Update möglich, es startet die installierte Version. Grund: {e:#}"),
+                Err(e) => return Err(e),
+            }
+        }
+        Cmd::Update { source, dir, side, with, without, repair } => {
+            let choices: BTreeMap<String, bool> = with.into_iter().map(|m| (m, true)).chain(without.into_iter().map(|m| (m, false))).collect();
+            let Some(dir) = dir else {
+                let list = dirs.registry()?.installs;
+                if list.is_empty() {
+                    bail!("Noch nichts eingerichtet. Bitte erst „psychose setup“ ausführen oder --dir angeben.");
                 }
-            }
-            if let Some(v) = r.versions.get("neoforge") {
-                println!("Braucht NeoForge {v}");
-            }
+                let mut failed = 0;
+                for i in &list {
+                    println!("{}", i.launcher.name());
+                    let one = || -> Result<()> {
+                        let q = Quelle::read(&i.dir)?;
+                        let r = updater(dirs, &i.dir, &q.keys).update(&q.from.parse()?, &choices, repair, &show)?;
+                        report(&r);
+                        after(dirs, &i.dir, &r)
+                    };
+                    if let Err(e) = one() {
+                        failed += 1;
+                        eprintln!("Fehler: {e:#}");
+                    }
+                }
+                if failed > 0 {
+                    bail!("{failed} von {} Launchern nicht aktualisiert, dort bleibt die alte Version", list.len());
+                }
+                return Ok(());
+            };
+            let (from, keys) = match Quelle::read(&dir) {
+                Ok(q) if source.from.is_empty() => (q.from.parse()?, q.keys),
+                _ => source.open()?,
+            };
+            let u = Updater { dir, cache: dirs.cache(), side, keys };
+            report(&u.update(&from, &choices, repair, &show)?);
         }
         Cmd::Rollback { dir } => {
             let u = Updater { dir, cache: PathBuf::new(), side: Side::Client, keys: vec![] };
-            println!("Zurück auf Version {}", u.rollback()?);
+            println!("Zurück auf Version {}", u.rollback(&show)?);
         }
         Cmd::Changelog { source } => {
             let (from, keys) = source.open()?;

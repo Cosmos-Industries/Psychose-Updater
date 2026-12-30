@@ -1,9 +1,9 @@
 //! Ganzer Ablauf vom Veröffentlichen bis zum Zurückrollen, für jeden Speicherort gleich.
 use base64::{Engine, prelude::BASE64_STANDARD as B64};
 use ed25519_dalek::SigningKey;
-use psychose::{location::Location, pack::*, publish::*, serve::Host, sign, update::*, util::*};
+use psychose::{launchers::{Dirs, Install, Kind, Launcher}, location::Location, pack::*, setup::*, step::Step, transfer::{What, transfer}, publish::*, serve::Host, sign, update::*, util::*};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, fs, path::{Path, PathBuf}, sync::{Arc, Mutex}};
+use std::{collections::BTreeMap, fs, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::Duration};
 use tempfile::TempDir;
 use tiny_http::{Method, Response, Server};
 
@@ -198,6 +198,32 @@ impl World {
         put(&self.src(&format!("mods/{file}")), content);
         self.jars.lock().unwrap().insert(digest("sha512", content.as_bytes()).unwrap(), (project.into(), content.into()));
     }
+    /// Echte Mod-Datei mit Mod-ID
+    fn mod_jar(&self, file: &str, project: &str, id: &str, extra: &str) -> Vec<u8> {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        z.start_file("META-INF/neoforge.mods.toml", zip::write::SimpleFileOptions::default()).unwrap();
+        write!(z, "[[mods]]\nmodId = \"{id}\"\n# {extra}").unwrap();
+        let b = z.finish().unwrap().into_inner();
+        if !project.is_empty() {
+            fs::write(self.src(&format!("mods/{file}")), &b).unwrap();
+            self.jars.lock().unwrap().insert(digest("sha512", &b[..]).unwrap(), (project.into(), b.clone()));
+        }
+        b
+    }
+    fn dirs(&self) -> Dirs {
+        let h = self.tmp.path().join("heim");
+        Dirs { data: h.join("daten"), app: h.join("app"), documents: h.join("Documents"), home: h }
+    }
+    fn quelle(&self) -> Quelle {
+        let Location::Web { base } = &self.at else { panic!() };
+        Quelle { from: base.clone(), keys: vec![sign::public(&self.key)], paused: false }
+    }
+    fn setup<'a>(&self, dirs: &'a Dirs, progress: &'a (dyn Fn(Step) + Sync), neoforge: &'a str) -> Setup<'a> {
+        let exe = self.tmp.path().join("psychose exe");
+        fs::write(&exe, "programm").unwrap();
+        Setup { dirs, quelle: self.quelle(), choices: BTreeMap::new(), progress, neoforge, exe }
+    }
     fn rules(&self) -> Rules {
         toml::from_str(
             r#"
@@ -241,7 +267,7 @@ impl World {
         Updater { dir: self.dir(""), cache: self.tmp.path().join("cache"), side: Side::Client, keys: vec![sign::public(&self.key)] }
     }
     fn update(&self) -> anyhow::Result<Report> {
-        self.updater().update(&self.at, &BTreeMap::new(), false, &|_, _, _| {})
+        self.updater().update(&self.at, &BTreeMap::new(), false, &|_| {})
     }
 }
 
@@ -266,17 +292,17 @@ fn ablauf(kind: &str) {
         assert!(!w.dir(f).exists(), "{f}");
     }
     assert!(w.update().unwrap().current);
-    assert!(w.updater().rollback().is_err(), "nach der ersten Installation gibt es kein Zurück");
+    assert!(w.updater().rollback(&|_| {}).is_err(), "nach der ersten Installation gibt es kein Zurück");
 
     // Server bekommt keine Client-Mods
     let srv = w.tmp.path().join("mcserver");
     fs::create_dir(&srv).unwrap();
-    Updater { dir: srv.clone(), side: Side::Server, ..w.updater() }.update(&w.at, &BTreeMap::new(), false, &|_, _, _| {}).unwrap();
+    Updater { dir: srv.clone(), side: Side::Server, ..w.updater() }.update(&w.at, &BTreeMap::new(), false, &|_| {}).unwrap();
     assert!(srv.join("mods/create-1.jar").exists() && !srv.join("mods/sodium-1.jar").exists());
 
     // Optionale Mod einschalten, Auswahl bleibt gemerkt
     let on = BTreeMap::from([("map".to_string(), true)]);
-    assert_eq!(w.updater().update(&w.at, &on, false, &|_, _, _| {}).unwrap().added, ["mods/map-1.jar"]);
+    assert_eq!(w.updater().update(&w.at, &on, false, &|_| {}).unwrap().added, ["mods/map-1.jar"]);
 
     // Zweite Version: aktualisiert, entfernt, neu, Configs
     fs::remove_file(w.src("mods/create-1.jar")).unwrap();
@@ -291,16 +317,16 @@ fn ablauf(kind: &str) {
     let c: Vec<String> = p.changes.iter().map(|c| c.to_string()).collect();
     assert_eq!(c, ["Neu          Neu 1", "Aktualisiert Create 1 auf 2", "Aktualisiert Einstellungen: 2 Dateien", "Entfernt     Sodium"]);
     let r = w.update().unwrap();
-    assert_eq!(r.kept, ["config/a b/größe.toml"]);
-    assert_eq!(r.conflicts, ["config/pflicht.toml"]);
+    assert_eq!(r.kept, ["config/a b/größe.toml", "config/pflicht.toml"]);
+    assert!(r.conflicts.is_empty());
     assert_eq!(text(&w.dir("config/a b/größe.toml")), "x = 99");
-    assert_eq!(text(&w.dir("config/pflicht.toml")), "p = 2");
+    assert_eq!(text(&w.dir("config/pflicht.toml")), "p = 99");
     assert!(!w.dir("mods/create-1.jar").exists() && !w.dir("mods/sodium-1.jar").exists() && w.dir("mods/map-1.jar").exists());
     let log = w.at.release(&w.at.latest(&w.updater().keys).unwrap()).unwrap().meta.changelog;
     assert_eq!(log.iter().map(|e| e.version.as_str()).collect::<Vec<_>>(), ["1.1", "1.0"]);
 
     // Zurückrollen, danach nicht sofort wieder aktualisieren
-    assert_eq!(w.updater().rollback().unwrap(), "1.0");
+    assert_eq!(w.updater().rollback(&|_| {}).unwrap(), "1.0");
     assert_eq!(text(&w.dir("mods/create-1.jar")), "create 1");
     assert_eq!(text(&w.dir("config/pflicht.toml")), "p = 99");
     assert!(!w.dir("mods/create-2.jar").exists() && !w.dir("mods/neu-1.jar").exists());
@@ -313,14 +339,14 @@ fn ablauf(kind: &str) {
     fs::remove_file(w.dir("mods/create-2.jar")).unwrap();
     put(&w.dir("mods/create-2.jar"), "kaputt");
     assert!(w.update().unwrap().current);
-    let r = w.updater().update(&w.at, &BTreeMap::new(), true, &|_, _, _| {}).unwrap();
+    let r = w.updater().update(&w.at, &BTreeMap::new(), true, &|_| {}).unwrap();
     assert_eq!(r.replaced, ["mods/create-2.jar"]);
     assert_eq!(text(&w.dir("mods/create-2.jar")), "create 2");
     assert_eq!((text(&w.dir("mods/meine.jar")), text(&w.dir("options.txt"))), ("meins".into(), "fov:90".into()));
 
     // Fremder Schlüssel wird abgelehnt
     let fremd = Updater { keys: vec![sign::public(&SigningKey::from_bytes(&[8; 32]))], ..w.updater() };
-    assert!(format!("{:#}", fremd.update(&w.at, &BTreeMap::new(), true, &|_, _, _| {}).unwrap_err()).contains("unterschrieben"));
+    assert!(format!("{:#}", fremd.update(&w.at, &BTreeMap::new(), true, &|_| {}).unwrap_err()).contains("unterschrieben"));
 }
 
 #[test]
@@ -455,7 +481,7 @@ fn absturz_wird_aufgeraeumt() {
         if schritt > 3 { put(&w.dir("mods/create-2.jar"), "create 2") }
         // Speicherort weg: es wird nur aufgeräumt
         let weg = Location::Web { base: w.at.url("versions/fehlt") };
-        assert!(w.updater().update(&weg, &BTreeMap::new(), false, &|_, _, _| {}).is_err());
+        assert!(w.updater().update(&weg, &BTreeMap::new(), false, &|_| {}).is_err());
         assert_eq!(text(&w.dir("mods/create-1.jar")), "create 1", "Schritt {schritt}");
         assert_eq!(text(&w.dir("config/pflicht.toml")), "p = 1", "Schritt {schritt}");
         assert!(!w.dir("mods/create-2.jar").exists(), "Schritt {schritt}");
@@ -486,4 +512,244 @@ fn boese_packs() {
         let r = Release::load(&l, |p, _| Ok(match p.rsplit('/').next().unwrap() { "index.toml" => index.clone(), "pack.toml" => pack.clone(), _ => meta.clone() }));
         assert_eq!(r.is_ok(), ok, "{path}");
     }
+}
+
+fn done(o: Outcome) -> (Install, Report) {
+    match o {
+        Outcome::Done(i, r) => (i, r),
+        Outcome::Import(f) => panic!("Import erwartet: {f:?}"),
+    }
+}
+
+fn prism(d: &Dirs) -> Launcher {
+    put(&d.data.join("PrismLauncher/prismlauncher.cfg"), "[General]\nInstanceDir=instances\n");
+    d.detect().into_iter().find(|l| l.kind == Kind::Prism).unwrap()
+}
+
+#[test]
+fn launcher_werden_erkannt() {
+    let w = World::new("ordner");
+    let d = w.dirs();
+    assert!(d.detect().is_empty());
+    let mc = if cfg!(windows) { d.data.join(".minecraft") } else { d.home.join(".minecraft") };
+    put(&mc.join("launcher_profiles.json"), "{}");
+    put(&d.data.join("ModrinthApp/app.db"), "");
+    put(&d.data.join("PrismLauncher/leer.txt"), "deinstalliert");
+    fs::create_dir_all(d.home.join("curseforge/minecraft/Instances")).unwrap();
+    put(&d.data.join("multimc/multimc.cfg"), &format!("InstanceDir={}\n", d.home.join("mm").display().to_string().replace('\\', "/")));
+    let f = d.detect();
+    assert_eq!(f.iter().map(|l| l.kind).collect::<Vec<_>>(), [Kind::Modrinth, Kind::Curseforge, Kind::Minecraft, Kind::Multimc]);
+    assert_eq!(f[3].roots, [d.home.join("mm")]);
+}
+
+#[test]
+fn prism_einrichten_und_einstellungen_behalten() {
+    let w = World::new("ordner");
+    w.publish("1");
+    let d = w.dirs();
+    let l = prism(&d);
+    let steps = Mutex::new(Vec::new());
+    let say = |s: Step| steps.lock().unwrap().push(s.to_string());
+    let s = w.setup(&d, &say, "");
+    let (i, _) = done(s.run(&l, Duration::ZERO).unwrap());
+    let inst = d.data.join("PrismLauncher/instances/Psychose");
+    assert_eq!(i.dir, inst.join("minecraft"));
+    let cfg = text(&inst.join("instance.cfg"));
+    assert!(cfg.contains("OverrideCommands=true") && cfg.contains("before-start"), "{cfg}");
+    assert!(text(&inst.join("mmc-pack.json")).contains("21.1.200"));
+    let texte = steps.lock().unwrap().join("\n");
+    for t in ["Suche nach Updates", "Lese Modliste von Version 1", "Lade Create, ", "Create ist geladen und geprüft", " von 6", "Installiere Sodium", "Fertig"] {
+        assert!(texte.contains(t), "{t} fehlt in\n{texte}");
+    }
+
+    // Tasten, Grafik und Configs überleben Update und Zurückrollen
+    put(&i.dir.join("options.txt"), "key_key.jump:key.keyboard.j");
+    put(&i.dir.join("config/a b/größe.toml"), "x = 7");
+    put(&i.dir.join("config/pflicht.toml"), "p = 7");
+    put(&i.dir.join("config/eigene-mod.toml"), "e = 7");
+    for (p, c) in [("a b/größe.toml", "x = 2"), ("pflicht.toml", "p = 2"), ("geheim.toml", "g = 2")] {
+        put(&w.src("config").join(p), c);
+    }
+    w.publish("2");
+    let u = updater(&d, &i.dir, &w.quelle().keys);
+    u.update(&w.at, &BTreeMap::new(), false, &|_| {}).unwrap();
+    assert_eq!(text(&i.dir.join("config/geheim.toml")), "g = 2");
+    put(&i.dir.join("config/geheim.toml"), "g = 7 nach dem Update geändert");
+    let pruefe = || {
+        for (p, c) in [("options.txt", "key_key.jump:key.keyboard.j"), ("config/a b/größe.toml", "x = 7"), ("config/pflicht.toml", "p = 7"), ("config/eigene-mod.toml", "e = 7"), ("config/geheim.toml", "g = 7 nach dem Update geändert")] {
+            assert_eq!(text(&i.dir.join(p)), c, "{p}");
+        }
+    };
+    pruefe();
+    u.rollback(&|_| {}).unwrap();
+    pruefe();
+    put(&w.src("config/geheim.toml"), "g = 3");
+    w.publish("3");
+    u.update(&w.at, &BTreeMap::new(), false, &|_| {}).unwrap();
+    pruefe();
+
+    // Zweites Einrichten nutzt dieselbe Instanz, neue NeoForge-Version wird eingetragen
+    done(s.run(&l, Duration::ZERO).unwrap());
+    assert_eq!(fs::read_dir(d.data.join("PrismLauncher/instances")).unwrap().count(), 1);
+    let v = BTreeMap::from([("minecraft".into(), "1.21.1".into()), ("neoforge".into(), "21.1.999".into())]);
+    assert!(ensure_loader(&i, &v, "", &d, &|_| {}).unwrap().is_none());
+    assert!(text(&inst.join("mmc-pack.json")).contains("21.1.999"));
+}
+
+/// Klappt das Laden nicht, bleibt im Launcher keine halbe Instanz zurück.
+#[test]
+fn fehlgeschlagene_einrichtung_hinterlaesst_nichts() {
+    let w = World::new("ordner");
+    w.publish("1");
+    w.jars.lock().unwrap().clear();
+    let d = w.dirs();
+    let l = prism(&d);
+    assert!(w.setup(&d, &|_| {}, "").run(&l, Duration::ZERO).is_err());
+    assert_eq!(fs::read_dir(d.data.join("PrismLauncher/instances")).unwrap().count(), 0);
+    assert!(d.registry().unwrap().installs.is_empty());
+}
+
+#[test]
+fn import_in_modrinth_und_curseforge() {
+    let w = World::new("ordner");
+    w.publish("1");
+    let d = w.dirs();
+    put(&d.data.join("ModrinthApp/app.db"), "");
+    fs::create_dir_all(d.home.join("curseforge/minecraft/Instances")).unwrap();
+    let s = w.setup(&d, &|_| {}, "");
+    for (l, index, needle) in d.detect().iter().zip([("modrinth.index.json", "\"neoforge\": \"21.1.200\""), ("manifest.json", "neoforge-21.1.200")]).map(|(l, (a, b))| (l, a, b)) {
+        let Outcome::Import(f) = s.run(l, Duration::ZERO).unwrap() else { panic!() };
+        // der Launcher entpackt die Datei in ein neues Profil
+        let mut z = zip::ZipArchive::new(fs::File::open(&f).unwrap()).unwrap();
+        assert!(std::io::read_to_string(z.by_name(index).unwrap()).unwrap().contains(needle));
+        let marker = std::io::read_to_string(z.by_name("overrides/psychose-updater.json").unwrap()).unwrap();
+        put(&l.roots[0].join("Fremd/psychose-updater.json"), "{\"id\": \"andere\"}");
+        put(&l.roots[0].join("Psychose (1)/psychose-updater.json"), &marker);
+        let (i, _) = done(s.run(l, Duration::ZERO).unwrap());
+        assert_eq!(i.dir, l.roots[0].join("Psychose (1)"));
+        assert!(i.dir.join("mods/create-1.jar").exists() && !l.roots[0].join("Fremd/mods").exists());
+    }
+    let r = d.registry().unwrap();
+    assert_eq!((r.installs.len(), r.pending.len()), (2, 0));
+}
+
+#[cfg(unix)]
+#[test]
+fn minecraft_launcher_mit_neoforge() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new("ordner");
+    w.publish("1");
+    let d = w.dirs();
+    let mc = d.home.join(".minecraft");
+    put(&mc.join("launcher_profiles.json"), r#"{"profiles":{"alt":{"name":"Meins"}},"settings":{"x":1},"version":3}"#);
+    let jar = b"installer".to_vec();
+    let ok = Arc::new(Mutex::new(false));
+    let o = ok.clone();
+    let maven = http(move |_, url, _, _| match url {
+        "/21.1.200/neoforge-21.1.200-installer.jar" => (200, jar.clone()),
+        "/21.1.200/neoforge-21.1.200-installer.jar.sha256" => (200, if *o.lock().unwrap() { sha256(&jar) } else { "0".repeat(64) }.into_bytes()),
+        _ => (404, vec![]),
+    });
+    let java = mc.join("runtime/java-runtime-delta/linux/java-runtime-delta/bin/java");
+    // bricht beim ersten Mal ab, nachdem die Versionsdatei schon da ist
+    let weiter = w.tmp.path().join("weiter");
+    put(&java, &"#!/bin/sh\n[ \"$1 $3\" = \"-jar --installClient\" ] || exit 1\nmkdir -p \"$4/versions/neoforge-21.1.200\"\necho {} > \"$4/versions/neoforge-21.1.200/neoforge-21.1.200.json\"\n[ -e WEITER ]\n".replace("WEITER", weiter.to_str().unwrap()));
+    fs::set_permissions(&java, fs::Permissions::from_mode(0o755)).unwrap();
+    let l = d.detect().remove(0);
+    let s = w.setup(&d, &|_| {}, &maven);
+    assert!(s.run(&l, Duration::ZERO).err().unwrap().to_string().contains("Prüfsumme"));
+    *ok.lock().unwrap() = true;
+    assert!(s.run(&l, Duration::ZERO).err().unwrap().to_string().contains("nicht installieren"));
+    assert!(!text(&mc.join("launcher_profiles.json")).contains("psychose"));
+    fs::write(&weiter, "").unwrap();
+    let (i, _) = done(s.run(&l, Duration::ZERO).unwrap());
+    let v: Value = serde_json::from_str(&text(&mc.join("launcher_profiles.json"))).unwrap();
+    assert_eq!(v["profiles"]["psychose"]["lastVersionId"], "neoforge-21.1.200");
+    assert_eq!(v["profiles"]["psychose"]["gameDir"], i.dir.to_str().unwrap());
+    assert_eq!((&v["profiles"]["alt"]["name"], &v["settings"]["x"], &v["version"]), (&json!("Meins"), &json!(1), &json!(3)));
+}
+
+/// Vorhandene Instanz mit altem Pack übernehmen: alte Pack-Mods weichen, alles Eigene bleibt.
+#[test]
+fn alte_instanz_uebernehmen() {
+    let w = World::new("ordner");
+    w.mod_jar("jei-2.jar", "Jei", "jei", "2");
+    w.publish("1");
+    let d = w.dirs();
+    let dir = w.tmp.path().join("alt");
+    put(&dir.join("options.txt"), "tasten");
+    put(&dir.join("config/pflicht.toml"), "p = meins");
+    fs::create_dir_all(dir.join("mods")).unwrap();
+    fs::write(dir.join("mods/jei-1.jar"), w.mod_jar("", "", "jei", "1")).unwrap();
+    fs::write(dir.join("mods/meine.jar"), w.mod_jar("", "", "meine", "1")).unwrap();
+    let (i, r) = done(w.setup(&d, &|_| {}, "").adopt(Kind::Andere, &dir).unwrap());
+    assert_eq!(r.removed, ["mods/jei-1.jar"]);
+    assert!(!i.dir.join("mods/jei-1.jar").exists() && i.dir.join("mods/jei-2.jar").exists() && i.dir.join("mods/meine.jar").exists());
+    assert_eq!(fs::read_dir(i.dir.join(".psychose/konflikte/mods")).unwrap().count(), 1);
+    assert_eq!((text(&i.dir.join("options.txt")), text(&i.dir.join("config/pflicht.toml"))), ("tasten".into(), "p = meins".into()));
+    // Später selbst hinzugefügt: nur Hinweis
+    fs::write(i.dir.join("mods/jei-9.jar"), w.mod_jar("", "", "jei", "9")).unwrap();
+    let r = updater(&d, &i.dir, &w.quelle().keys).update(&w.at, &BTreeMap::new(), true, &|_| {}).unwrap();
+    assert_eq!(r.duplicates.len(), 1);
+    assert!(i.dir.join("mods/jei-9.jar").exists());
+}
+
+#[test]
+fn umzug() {
+    let w = World::new("ordner");
+    w.publish("1");
+    let d = w.dirs();
+    let (i, _) = done(w.setup(&d, &|_| {}, "").run(&prism(&d), Duration::ZERO).unwrap());
+    let (alt, neu) = (i.dir, w.tmp.path().join("neu"));
+    fs::create_dir(&neu).unwrap();
+    let keys = w.quelle().keys;
+    let (a, b) = (updater(&d, &alt, &keys), updater(&d, &neu, &keys));
+    b.update(&w.at, &BTreeMap::new(), false, &|_| {}).unwrap();
+    for (p, c) in [("options.txt", "tasten"), ("servers.dat", "liste"), ("config/a b/größe.toml", "x = 7"), ("config/jei/mein.ini", "j"), ("saves/Welt ä/level.dat", "welt"), ("saves/Welt ä/session.lock", ""), ("saves/Doppelt/level.dat", "alt"), ("mods/meine.jar", "m"), ("screenshots/1.png", "bild"), ("xaero/karte", "k"), ("logs/latest.log", "log")] {
+        put(&alt.join(p), c);
+    }
+    put(&neu.join("saves/Doppelt/level.dat"), "neu");
+    put(&neu.join("options.txt"), "standard");
+    let m = transfer(&a, &b, What { worlds: true, settings: true, mods: true, screenshots: true }, &|_| {}).unwrap();
+    assert_eq!(m.skipped, ["Welt Doppelt"]);
+    for (p, c) in [("options.txt", "tasten"), ("servers.dat", "liste"), ("config/a b/größe.toml", "x = 7"), ("config/jei/mein.ini", "j"), ("saves/Welt ä/level.dat", "welt"), ("saves/Doppelt/level.dat", "neu"), ("mods/meine.jar", "m"), ("screenshots/1.png", "bild"), ("xaero/karte", "k"), ("logs/latest.log", "fehlt"), ("config/pflicht.toml", "p = 1")] {
+        assert_eq!(text(&neu.join(p)), c, "{p}");
+    }
+    assert_eq!(text(&alt.join("saves/Welt ä/level.dat")), "welt");
+    assert_eq!(fs::read_dir(neu.join(".psychose/konflikte")).unwrap().count(), 2); // options.txt und config
+    // Übernommene Einstellungen überstehen auch das nächste Update
+    put(&w.src("config/a b/größe.toml"), "x = 2");
+    w.publish("2");
+    b.update(&w.at, &BTreeMap::new(), false, &|_| {}).unwrap();
+    assert_eq!(text(&neu.join("config/a b/größe.toml")), "x = 7");
+    assert!(transfer(&a, &a, What { worlds: true, settings: true, mods: true, screenshots: true }, &|_| {}).is_err());
+}
+
+#[test]
+fn pflicht_configs_nur_auf_dem_server() {
+    let w = World::new("ordner");
+    w.publish("1");
+    let s = || Updater { side: Side::Server, ..w.updater() };
+    s().update(&w.at, &BTreeMap::new(), false, &|_| {}).unwrap();
+    put(&w.dir("config/pflicht.toml"), "p = 9");
+    put(&w.src("config/pflicht.toml"), "p = 2");
+    w.publish("2");
+    assert_eq!(s().update(&w.at, &BTreeMap::new(), false, &|_| {}).unwrap().conflicts, ["config/pflicht.toml"]);
+    assert_eq!(text(&w.dir("config/pflicht.toml")), "p = 2");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn laufendes_minecraft_wird_nicht_angefasst() {
+    let w = World::new("ordner");
+    w.publish("1");
+    let java = w.tmp.path().join("java");
+    fs::copy("/bin/sleep", &java).unwrap();
+    let mut c = std::process::Command::new(&java).arg("30").current_dir(w.dir("")).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let e = w.update();
+    c.kill().unwrap();
+    c.wait().unwrap();
+    assert!(e.unwrap_err().to_string().contains("Minecraft läuft noch"));
+    assert_eq!(w.update().unwrap().version, "1");
 }

@@ -126,12 +126,12 @@ function run(title,steps,done,cancel){
   const id=++job;S.busy=true;S.prog={title,steps,i:0,cancel};bar.set(0,true);draw();
   if(S.view==="setup")$(".page>.sec").hidden=true;
   const next=()=>{if(id!==job)return;const p=S.prog;if(p.i===steps.length){stop();done();return}
-    p.i++;bar.set(p.i/steps.length);const e=$("#step");if(e){e.textContent=steps[p.i-1];$("#hero .bar").setAttribute("aria-valuenow",Math.round(p.i/steps.length*100))}setTimeout(next,850)};
+    p.i++;bar.set(p.i/steps.length);const e=$("#step");if(e){e.textContent=steps[p.i-1];$("#hero .bar").setAttribute("aria-valuenow",Math.round(p.i/steps.length*100))}setTimeout(next,600)};
   next();
 }
 const stop=()=>{job++;S.busy=false;S.prog=null};
 function autoUpdate(){
-  run("Version 4.2 wird installiert",["Aktuelle Version wird gesichert","18 von 45 MB geladen","45 von 45 MB geladen","Dateien werden geprüft"],()=>{
+  run("Version 4.2 wird installiert",["Lese Modliste von Version 4.2","Vergleiche mit deinen Dateien","Lade Create, 1 von 4","Lade Create Aeronautics, 2 von 4","Lade Epic Knights, 3 von 4","Lade Create Propulsion Simulated, 4 von 4","Entferne Bossesrise, 1 von 5","Ersetze Create, 2 von 5","Installiere Create Propulsion Simulated, 5 von 5"],()=>{
     S.state="ready";if(S.view==="home")draw();else nav();
     if(S.notify)toast("Psychose ist auf Version 4.2",S.used.size>1?`Aktualisiert in ${S.used.size} Launchern. Create Propulsion Simulated ist neu.`:"Create Propulsion Simulated ist neu, 3 Mods wurden aktualisiert.")});
 }
@@ -166,7 +166,7 @@ function askCode(){
   d.showModal();i.focus();
 }
 const ACT={
-  install:()=>run("Psychose wird eingerichtet",["Instanz wird angelegt","NeoForge wird installiert","Mods werden geladen, 21 von 73 MB","Mods werden geladen, 73 von 73 MB","Dateien werden geprüft"],()=>{S.used=new Set(S.picked);if(!S.used.has(S.launcher))S.launcher=[...S.used][0];S.state="ready";go("home");say("Einrichtung abgeschlossen")},true),
+  install:()=>run("Psychose wird eingerichtet",["Lege Instanz „Psychose“ an","Lese Modliste","Lade Create, 1 von 17","Lade Sodium, 9 von 17","Lade Epic Knights, 17 von 17","Prüfe Dateien","Installiere Create, 1 von 17","Installiere Epic Knights, 17 von 17","Trage NeoForge ein"],()=>{S.used=new Set(S.picked);if(!S.used.has(S.launcher))S.launcher=[...S.used][0];S.state="ready";go("home");say("Einrichtung abgeschlossen")},true),
   cancel:()=>{stop();draw()},
   retry:()=>{S.state="update";autoUpdate()},
   closed:()=>{S.state="update";autoUpdate()},
@@ -194,7 +194,7 @@ function moveDialog(from){
   d.addEventListener("close",()=>{clearTimeout(timer);d.remove();draw()});
   $("[data-close]",d).onclick=()=>d.close();
   $("[data-start]",d).onclick=()=>{
-    const to=$("#to",d).value,keep=$("[name=keep]",d).checked,steps=[["w","Welten werden kopiert"],["s","Einstellungen werden kopiert"],["m","Eigene Mods werden kopiert"],["p","Screenshots werden kopiert"]].filter(([k])=>$(`[name=${k}]`,d).checked).map(x=>x[1]);
+    const to=$("#to",d).value,keep=$("[name=keep]",d).checked,steps=[["w","Kopiere Welt „Neue Welt“, 214 von 380"],["s","Übernehme Tasten und Einstellungen"],["m","Übernehme eigene Mods"],["p","Übernehme Screenshots"]].filter(([k])=>$(`[name=${k}]`,d).checked).map(x=>x[1]);
     steps.unshift(`${nameOf(to)} wird vorbereitet`);steps.push("Kopie wird geprüft");let i=0;
     d.innerHTML=`<h2 id="mvh">Umzug zu ${nameOf(to)}</h2><div class="bar" role="progressbar" aria-label="Umzug" aria-valuemin="0" aria-valuemax="100"><i></i></div><p class="soft" id="mvs"></p><div class="row-btn"><button class="btn" data-close>Abbrechen</button></div>`;
     $("[data-close]",d).onclick=()=>d.close();

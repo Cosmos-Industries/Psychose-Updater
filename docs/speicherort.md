@@ -61,10 +61,29 @@ psychose publish --source /pfad/zur/instanz --to https://pack.example.de --versi
 psychose publish --source /pfad/zur/instanz --to https://example.de/pack --folder ./pack --version 4.2
 ```
 
-## Spieler und Minecraft-Server
+## Spieler
 
 ```bash
-psychose update --dir /pfad/zur/instanz --from github:besitzer/repo --key OEFFENTLICHER_SCHLUESSEL
+psychose setup --launcher prism --from github:besitzer/repo --key OEFFENTLICHER_SCHLUESSEL
 ```
 
-Für den Minecraft-Server kommt `--side server` dazu, am besten im Startskript vor dem eigentlichen Start. `psychose rollback --dir …` geht eine Version zurück. NeoForge selbst wird noch nicht installiert, der Befehl nennt nur die nötige Version.
+`psychose launchers` zeigt, welche Launcher gefunden wurden. Eine vorhandene Instanz übernimmt `--dir /pfad/zum/spielordner` statt `--launcher`. Danach reichen:
+
+| Befehl | Wirkung |
+|---|---|
+| `psychose update` | alle eingerichteten Launcher aktualisieren |
+| `psychose move --from prism --to modrinth` | umziehen, die alte Instanz bleibt liegen |
+| `psychose rollback --dir …` | eine Version zurück |
+| `psychose drop --launcher prism` | keine Updates mehr, nichts wird gelöscht |
+
+Tasten, Grafik, Welten, eigene Mods und selbst geänderte Configs bleiben bei allen Befehlen erhalten.
+
+## Minecraft-Server
+
+Am besten im Startskript vor dem eigentlichen Start:
+
+```bash
+psychose update --side server --dir /pfad/zum/server --from github:besitzer/repo --key OEFFENTLICHER_SCHLUESSEL
+```
+
+NeoForge wird auf dem Server nicht installiert, der Befehl nennt nur die nötige Version.
