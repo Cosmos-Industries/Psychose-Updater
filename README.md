@@ -5,7 +5,7 @@ Er richtet das Modpack im vorhandenen Launcher ein, hält es bei jedem Spielstar
 
 **Stand:** Unter Linux durchgespielt. Die App unter Windows, echte Launcher, echtes GitHub und ein echter Tunnel sind noch nicht ausprobiert. Fertige Pakete gibt es als Alpha unter [Releases](https://github.com/Cosmos-Industries/Psychose-Updater/releases).
 
-Webseite mit Downloads und Doku: https://cosmos-industries.github.io/Psychose-Updater/
+Webseite mit Downloads und Doku: https://cosmos-industries.github.io/Psychose-Updater/ (Deutsch und Englisch)
 
 ## Für Spieler
 
@@ -56,5 +56,5 @@ GitHub sucht zusätzlich in jedem Pull Request, dann läge das Geheimnis aber sc
 ## Neue Version herausgeben
 
 1. Nummer in `app/Cargo.toml` und `app/Cargo.lock` (App) oder `core/Cargo.toml` und den beiden `Cargo.lock` (Server) erhöhen, zum Beispiel auf `0.1.1`.
-2. Auf GitHub ein Release mit dem Tag `client-v0.1.1-alpha` oder `server-v0.1.1-alpha` anlegen, oder nur den Tag setzen. GitHub baut, testet und hängt die Dateien an.
+2. Auf `main` mergen. GitHub baut und testet alles und legt das Release an, wenn es die Nummer noch nicht gibt. Ob es eine Alpha ist, steht oben in `.github/workflows/release.yml`.
 3. Apps und Server erneuern sich danach von selbst. Das geht nur, solange dieses Repo öffentlich ist.

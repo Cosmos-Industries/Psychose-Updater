@@ -1,20 +1,54 @@
 name: Release
-# client-v0.1.0-alpha baut die App, server-v0.1.0-alpha das Programm für den Server.
+# Landet auf main eine neue Versionsnummer, entsteht daraus ein Release: app/Cargo.toml für die App,
+# core/Cargo.toml für das Server-Programm. Apps und Server erneuern sich dann von selbst.
+# Von Hand geht es auch mit einem Tag wie client-v0.1.0-alpha oder server-v0.1.0-alpha.
 # Ein Release entsteht erst, wenn für beide Systeme alles gebaut und getestet ist.
 on:
   push:
+    branches: [main]
     tags: ["client-v*", "server-v*"]
+  workflow_dispatch:
+env:
+  STUFE: alpha # leer lassen, sobald es keine Alpha mehr ist
+concurrency: release-${{ github.ref }}
 permissions:
   contents: read
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tags: ${{ steps.plan.outputs.tags }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tags=$GITHUB_REF_NAME
+          elif [ "$GITHUB_REF_NAME" = main ]; then
+            da=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+            tags=
+            for k in client:app server:core; do
+              v=$(sed -n 's/^version = "\(.*\)"$/\1/p' "${k#*:}/Cargo.toml" | head -1); t=${k%:*}-v$v
+              if ! printf '%s\n' "$da" | grep -qE "^${t//./\\.}(-|\$)"; then tags="$tags $t${STUFE:+-$STUFE}"; fi
+            done
+          fi
+          echo "Neu: ${tags:-nichts}"
+          echo "tags=$(jq -cn --arg t "${tags:-}" '$t | split(" ") | map(select(. != ""))')" >> "$GITHUB_OUTPUT"
   build:
+    needs: plan
+    if: needs.plan.outputs.tags != '[]'
     strategy:
       matrix:
+        tag: ${{ fromJSON(needs.plan.outputs.tags) }}
         os: [ubuntu-22.04, windows-latest] # altes Ubuntu, damit es auch auf älteren Systemen läuft
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
     env:
-      CLIENT: ${{ startsWith(github.ref_name, 'client-') }}
+      TAG: ${{ matrix.tag }}
+      CLIENT: ${{ startsWith(matrix.tag, 'client-') }}
     defaults:
       run:
         shell: bash
@@ -22,7 +56,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Nummer im Tag und im Programm müssen gleich sein
         run: |
-          v=${GITHUB_REF_NAME#*-v}; v=${v%%-*}
+          v=${TAG#*-v}; v=${v%%-*}
           d=core; [ "$CLIENT" = true ] && d=app
           grep -qx "version = \"$v\"" $d/Cargo.toml
       - if: runner.os == 'Linux' && env.CLIENT == 'true'
@@ -51,11 +85,14 @@ jobs:
       - run: ls -l paket && [ -n "$(ls paket)" ]
       - uses: actions/upload-artifact@v4
         with:
-          name: paket-${{ runner.os }}
+          name: ${{ matrix.tag }}-${{ runner.os }}
           path: paket/*
           if-no-files-found: error
   release:
-    needs: build
+    needs: [plan, build]
+    strategy:
+      matrix:
+        tag: ${{ fromJSON(needs.plan.outputs.tags) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -63,21 +100,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { path: paket, merge-multiple: true }
+        with: { path: paket, pattern: "${{ matrix.tag }}-*", merge-multiple: true }
       - name: Anlegen
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ matrix.tag }}
         run: |
           cd paket
           for f in *; do if [ "$f" != "${f// /-}" ]; then mv "$f" "${f// /-}"; fi; done
           sha256sum * > SHA256SUMS && cat SHA256SUMS
-          v=${GITHUB_REF_NAME#*-v}; k=${GITHUB_REF_NAME%%-*}
+          v=${TAG#*-v}; k=${TAG%%-*}
           pre=(); [[ $v == *-* ]] && pre=(--prerelease)
           [ "$k" = client ] && titel="Client $v" || titel="Server $v"
           # Wer das Release schon auf der GitHub-Seite angelegt hat, bekommt die Dateien dazu
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" * --clobber
-            gh release edit "$GITHUB_REF_NAME" --title "$titel" --notes-file "../docs/release-$k.md" "${pre[@]}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" * --clobber
+            gh release edit "$TAG" --title "$titel" --notes-file "../docs/release-$k.md" "${pre[@]}"
           else
-            gh release create "$GITHUB_REF_NAME" * --verify-tag --title "$titel" --notes-file "../docs/release-$k.md" "${pre[@]}"
+            gh release create "$TAG" * --target "$GITHUB_SHA" --title "$titel" --notes-file "../docs/release-$k.md" "${pre[@]}"
           fi

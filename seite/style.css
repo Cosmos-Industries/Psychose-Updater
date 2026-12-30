@@ -42,6 +42,7 @@ header :focus-visible,.hero :focus-visible{outline-color:#fff}
 header nav{display:flex;gap:.15rem}
 header nav a{padding:.5rem .8rem;border-radius:var(--r-s);font-weight:550}
 header nav a:active,header nav a[aria-current]{background:rgb(255 255 255/.17)}
+#lang{opacity:.85}
 @media (hover:hover){header nav a:hover{background:rgb(255 255 255/.12)}}
 
 .btn{display:inline-flex;align-items:center;justify-content:center;min-height:3rem;padding:.65rem 1.35rem;border-radius:12px;background:var(--fill);color:var(--ink);font-weight:640;text-decoration:none;text-align:center;transition:transform .25s var(--move),background .15s}
@@ -141,11 +142,12 @@ footer p:first-child{max-width:32rem}footer a{color:#fff;margin-right:1.25rem}
   .node.a::after,.node.c::after{content:"";position:absolute;left:50%;bottom:-2.15rem;width:4px;height:1.6rem;margin-left:-2px;background:var(--accent)}
 }
 @media (max-width:30rem){
-  header nav a{padding:.5rem .55rem}.brand span{display:none}
+  header nav a{padding:.5rem .45rem;font-size:.9375rem}.brand span{display:none}
   .hero .btn{width:100%}
   .shots-text .tabs{justify-self:stretch}
   .dl .seg{width:100%}.dl .seg button{flex:1 1 auto;padding-inline:.5rem}
 }
+@media (max-width:22rem){header .wrap{padding-inline:.75rem}header nav{gap:0}header nav a{padding-inline:.35rem;font-size:.875rem}}
 @media (prefers-reduced-motion:reduce){*,::before,::after{animation:none!important;transition:none!important}}
 @media (prefers-reduced-transparency:reduce){header{background:var(--deep);backdrop-filter:none}}
 @media (prefers-contrast:more){:root{--line:currentColor;--soft:var(--ink)}header{background:var(--night);backdrop-filter:none}}

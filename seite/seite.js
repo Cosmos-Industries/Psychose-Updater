@@ -1,6 +1,7 @@
 "use strict";
 const $=(s,e=document)=>e.querySelector(s),$$=(s,e=document)=>[...e.querySelectorAll(s)];
 const REPO=document.currentScript.dataset.repo,PAGE=`https://github.com/${REPO}/releases`;
+const EN=document.documentElement.lang==="en",L=EN?"en-GB":"de",tr=(de,en)=>EN?en:de;
 const calm=matchMedia("(prefers-reduced-motion:reduce)");
 const el=(tag,props={},...kids)=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e};
 
@@ -22,16 +23,16 @@ const parse=list=>list.flatMap(r=>{const m=/^(client|server)-v((\d+)\.(\d+)\.(\d
 const releases=(async()=>{const KEY="releases";
   try{const c=JSON.parse(sessionStorage.getItem(KEY));if(c&&Date.now()-c.at<6e5)return parse(c.list)}catch{/* neu laden */}
   const r=await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=100`,{headers:{Accept:"application/vnd.github.html+json"}});
-  if(!r.ok)throw new Error(`GitHub antwortet mit ${r.status}`);
+  if(!r.ok)throw new Error(`GitHub: ${r.status}`);
   const list=(await r.json()).map(({tag_name,draft,published_at,body_html,assets})=>({tag_name,draft,published_at,body_html,assets:assets.map(({name,browser_download_url,size})=>({name,browser_download_url,size}))}));
   try{sessionStorage.setItem(KEY,JSON.stringify({at:Date.now(),list}))}catch{/* geht auch ohne */}
   return parse(list)})();
 releases.catch(()=>{});
 const newest=(all,side,kind)=>{for(const r of all){const f=r.side===side&&r.files.find(f=>f.kind===kind);if(f)return {...f,r}}return null};
-const size=n=>n>=1e6?`${(n/1e6).toLocaleString("de",{maximumFractionDigits:n<1e7?1:0})} MB`:`${Math.ceil(n/1e3)} KB`;
+const size=n=>n>=1e6?`${(n/1e6).toLocaleString(L,{maximumFractionDigits:n<1e7?1:0})} MB`:`${Math.ceil(n/1e3)} KB`;
 const name=r=>`Version ${r.version}${r.stage?` ${r.stage}`:""}`;
-const FAIL="GitHub antwortet gerade nicht. Du kannst die Dateien aber auch direkt dort herunterladen: ";
-const failed=text=>[text,el("a",{href:PAGE,textContent:"Releases auf GitHub"})];
+const FAIL=tr("GitHub antwortet gerade nicht. Du kannst die Dateien aber auch direkt dort herunterladen: ","GitHub isn’t responding right now. You can also download the files directly there: ");
+const failed=text=>[text,el("a",{href:PAGE,textContent:tr("Releases auf GitHub","Releases on GitHub")})];
 
 /* Auswahl mit wandernder Markierung */
 const segment=(box,pick)=>{const pill=el("i",{className:"pill"}),all=$$("button",box);box.prepend(pill);let now;
@@ -46,15 +47,15 @@ if(boxes.length){
   let all=null;
   const show=(box,kind)=>{const side=box.dataset.side,a=$(".btn",box),f=all&&newest(all,side,kind);
     $$(".hint",box).forEach(h=>h.hidden=h.dataset.for!==kind);
-    a.href=f?f.url:PAGE;$("span",a).textContent=f?"Herunterladen":"Auf GitHub ansehen";
-    $(".file",box).textContent=f?`${name(f.r)}, ${size(f.size)}, ${f.name}`:all?"Dafür gibt es noch keine Datei.":""};
+    a.href=f?f.url:PAGE;$("span",a).textContent=f?tr("Herunterladen","Download"):tr("Auf GitHub ansehen","View on GitHub");
+    $(".file",box).textContent=f?`${name(f.r)}, ${size(f.size)}, ${f.name}`:all?tr("Dafür gibt es noch keine Datei.","There’s no file for this yet."):""};
   boxes.forEach(box=>{const set=segment($(".seg",box),b=>{box.dataset.kind=b.dataset.kind;show(box,b.dataset.kind)});
     box.dataset.kind=start[box.dataset.side];set($(`[data-kind=${box.dataset.kind}]`,box),true);show(box,box.dataset.kind)});
   const c=$("#hero-client"),s=$("#hero-server"),note=$("#hero-note"),label={windows:"Windows",linux:"Linux"}[OS];
-  if(label){$("span",c).textContent=`App für ${label} laden`;$("span",s).textContent=`Server für ${label} laden`}
-  else note.firstChild.textContent="Die App gibt es für Windows und Linux, also öffne die Seite am besten auf deinem PC. ";
+  if(label){$("span",c).textContent=tr(`App für ${label} laden`,`Get the app for ${label}`);$("span",s).textContent=tr(`Server für ${label} laden`,`Get the server for ${label}`)}
+  else note.firstChild.textContent=tr("Die App gibt es für Windows und Linux, also öffne die Seite am besten auf deinem PC. ","The app is for Windows and Linux, so it’s best to open this page on your PC. ");
   releases.then(list=>{all=list;boxes.forEach(b=>show(b,b.dataset.kind));
-    if(!list.some(r=>r.files.length)){const m=$("#dl-msg");m.textContent="Die erste Version ist noch nicht draußen, schau einfach später noch mal vorbei.";m.hidden=false;return}
+    if(!list.some(r=>r.files.length)){const m=$("#dl-msg");m.textContent=tr("Die erste Version ist noch nicht draußen, schau einfach später noch mal vorbei.","The first version isn’t out yet, so just check back later.");m.hidden=false;return}
     if(!label)return;
     const f=newest(list,"client",start.client),g=newest(list,"server",start.server);
     if(f){c.href=f.url;note.firstChild.textContent=`${name(f.r)}, ${size(f.size)}. `}
@@ -113,20 +114,20 @@ if(face){const g=face.getContext("2d"),MAP=[".####.","######","#o##o#","######",
 
 /* Versionen */
 const list=$("#list");
-if(list){const day=new Intl.DateTimeFormat("de",{dateStyle:"long"});
+if(list){const day=new Intl.DateTimeFormat(L,{dateStyle:"long"});
   /* Den Text bereitet GitHub auf. Trotzdem kommt nur durch, was auf dieser Liste steht. */
   const OK=new Set("P BR STRONG EM CODE PRE UL OL LI H1 H2 H3 H4 TABLE THEAD TBODY TR TH TD A BLOCKQUOTE HR DEL".split(" "));
   const clean=(from,to)=>{for(const n of from.childNodes){if(n.nodeType===3)to.append(n.data);else if(n.nodeType===1&&!/^(SCRIPT|STYLE|TEMPLATE|SVG)$/i.test(n.tagName)){
       if(!OK.has(n.tagName)){clean(n,to);continue}
       const e=document.createElement(/^H\d$/.test(n.tagName)?"h3":n.tagName);if(n.tagName==="A"&&/^https:\/\//.test(n.getAttribute("href")??""))e.href=n.href;clean(n,e);to.append(e)}}return to};
   const entry=(r,top)=>{const s=el("article",{className:"rel"},el("h2",{},`${r.side==="client"?"App":"Server"} ${r.version}`));
-    if(r.stage)$("h2",s).append(el("span",{className:"tag",textContent:r.stage}));if(top)$("h2",s).append(el("span",{className:"tag new",textContent:"Neueste"}));
+    if(r.stage)$("h2",s).append(el("span",{className:"tag",textContent:r.stage}));if(top)$("h2",s).append(el("span",{className:"tag new",textContent:tr("Neueste","Newest")}));
     s.append(el("p",{className:"soft small",textContent:day.format(r.time)}),
-      r.files.length?el("div",{className:"row"},...r.files.map(f=>el("a",{className:"btn",href:f.url},f.label,el("small",{textContent:size(f.size)})))):el("p",{className:"soft",textContent:"Die Dateien werden gerade gebaut."}));
-    if(r.notes)s.append(el("details",{},el("summary",{textContent:"Hinweise zu dieser Version"}),clean(new DOMParser().parseFromString(r.notes,"text/html").body,el("div",{className:"prose"}))));
+      r.files.length?el("div",{className:"row"},...r.files.map(f=>el("a",{className:"btn",href:f.url},f.label,el("small",{textContent:size(f.size)})))):el("p",{className:"soft",textContent:tr("Die Dateien werden gerade gebaut.","The files are being built right now.")}));
+    if(r.notes)s.append(el("details",{},el("summary",{textContent:tr("Hinweise zu dieser Version","Notes for this version (in German)")}),clean(new DOMParser().parseFromString(r.notes,"text/html").body,el("div",{className:"prose",lang:"de"}))));
     return s};
   const top=(all,r)=>all.find(x=>x.side===r.side&&x.files.length)===r;
-  let all=[];const draw=side=>{const some=all.filter(r=>!side||r.side===side);list.replaceChildren(...some.length?some.map(r=>entry(r,top(all,r))):[el("p",{className:"msg",textContent:"Hier gibt es noch keine Version."})])};
+  let all=[];const draw=side=>{const some=all.filter(r=>!side||r.side===side);list.replaceChildren(...some.length?some.map(r=>entry(r,top(all,r))):[el("p",{className:"msg",textContent:tr("Hier gibt es noch keine Version.","There’s no version here yet.")})])};
   let side="";const box=$("#filter");segment(box,b=>{side=b.dataset.kind;if(ready)draw(side)})($("button",box),true);let ready=false;
   releases.then(x=>{all=x;ready=true;draw(side)}).catch(()=>list.replaceChildren(el("p",{className:"msg"},...failed(FAIL))));
 }
