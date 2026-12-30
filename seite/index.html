@@ -1,0 +1,92 @@
+<!--Psychose Updater|Der Updater für unser Modpack. Er richtet alles in deinem Launcher ein und holt sich Updates von selbst. Für Windows und Linux.-->
+<section class="hero">
+  <div class="wrap hero-grid">
+    <div>
+      <h1>Nie wieder Mods von Hand updaten.</h1>
+      <p class="lead">Hey, das ist der Updater für unser Modpack. Er findet deinen Launcher, richtet alles ein und holt sich Updates von selbst, also kannst du einfach losspielen.</p>
+      <div class="row">
+        <a class="btn main" id="hero-client" href="#download"><span>App herunterladen</span></a>
+        <a class="btn" id="hero-server" href="#download"><span>Server herunterladen</span></a>
+      </div>
+      <p class="note" id="hero-note">Für Windows und Linux. <a href="#download">Alle Downloads</a></p>
+    </div>
+    <canvas id="face" aria-hidden="true"></canvas>
+  </div>
+</section>
+
+<section class="shots" aria-labelledby="h-shots">
+  <h2 id="h-shots" class="sr">Die App</h2>
+  <div class="rail" id="rail" tabindex="0" role="group" aria-label="Bilder der App, seitlich scrollen">
+    {{bild bereit|Übersicht mit Knopf „Spielen“, Serverstatus und den letzten Änderungen}}
+    {{bild launcher|Liste der gefundenen Launcher: Prism, Modrinth, CurseForge und Minecraft Launcher}}
+    {{bild update|Version 4.2 wird installiert, mit Fortschrittsbalken und aktuellem Schritt}}
+    {{bild absturz|Meldung nach einem Absturz mit Ursache und dem Knopf „Mod ausschalten“}}
+    {{bild mods|Modliste nach Kategorien, mit Suche und Filter für Client und Server}}
+  </div>
+  <div class="wrap shots-text">
+    <div class="tabs" id="tabs">
+      <button aria-pressed="true" data-t="Hier siehst du, ob der Server läuft, wer gerade drauf ist und was sich im Modpack geändert hat.">Übersicht</button>
+      <button aria-pressed="false" data-t="Die App findet deine Launcher von selbst. Hast du mehrere, suchst du dir einen aus. Umziehen geht später jederzeit.">Einrichten</button>
+      <button aria-pressed="false" data-t="Updates passieren automatisch, du bekommst nur eine Benachrichtigung. Wenn du willst, kannst du genau mitlesen, was gerade passiert.">Update</button>
+      <button aria-pressed="false" data-t="Wenn Minecraft abstürzt, sagt dir die App, woran es wahrscheinlich liegt. Klappt es trotzdem nicht, schickst du uns den Fehler mit einem Klick.">Absturz</button>
+      <button aria-pressed="false" data-t="Alle Mods, sortiert nach Client, Server, Performance und so weiter. Deine eigenen kannst du einfach dazupacken.">Mods</button>
+    </div>
+    <p id="shot-text">Hier siehst du, ob der Server läuft, wer gerade drauf ist und was sich im Modpack geändert hat.</p>
+    <p><a class="more" href="{{w}}vorschau/">Probier die App direkt im Browser aus</a> <span class="soft">(mit Beispieldaten)</span></p>
+  </div>
+</section>
+
+<section class="wrap way" aria-labelledby="h-way">
+  <h2 id="h-way">Einer lädt hoch, alle haben das Update</h2>
+  <p class="lead">Der Server-Admin stellt das neue Modpack auf GitHub, der Rest passiert automatisch. Also muss keiner mehr fragen, welche Version gerade läuft.</p>
+  <div class="flow" id="flow">
+    <div class="node a"><b>GitHub</b><span>Hier liegt das neue Modpack mit Changelog.</span></div>
+    <svg class="wire w1" viewBox="0 0 96 320" aria-hidden="true"><path d="M0 160H48V72H96"/><path d="M0 160H48V248H96"/><path class="go" pathLength="100" d="M0 160H48V72H96"/><path class="go" pathLength="100" d="M0 160H48V248H96"/></svg>
+    <div class="node b"><b>Deine App</b><span>Schaut alle 30 Minuten nach und jedes Mal, bevor du spielst.</span></div>
+    <div class="node c"><b>Der Server</b><span>Schaut bei jedem Neustart nach.</span></div>
+    <svg class="wire w2" viewBox="0 0 96 320" aria-hidden="true"><path d="M0 72H48V160H96"/><path d="M0 248H48V160H96"/><path class="go" pathLength="100" d="M0 72H48V160H96"/><path class="go" pathLength="100" d="M0 248H48V160H96"/></svg>
+    <div class="node d"><b>Wir spielen</b><span>Und zwar alle mit derselben Version.</span></div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap keep">
+    <h2>Was du eingestellt hast, bleibt auch so</h2>
+    <dl>
+      <div><dt>Tasten und Configs</dt><dd>Du musst nach einem Update nichts neu einstellen.</dd></div>
+      <div><dt>Eigene Mods</dt><dd>Jeder kann seine eigenen dazupacken, der Updater lässt sie in Ruhe.</dd></div>
+      <div><dt>Welten</dt><dd>Bleiben, wo sie sind. Wenn du den Launcher wechselst, nimmst du sie einfach mit.</dd></div>
+      <div><dt>Dein Launcher</dt><dd>Gebaut für Prism, MultiMC, Modrinth, CurseForge, den Minecraft Launcher, NoRisk, Dawn (früher Feather), ATLauncher und GDLauncher.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<section class="wrap" id="download" aria-labelledby="h-dl">
+  <h2 id="h-dl">Herunterladen</h2>
+  <p class="lead">Das hier ist noch eine Alpha. Unter Linux läuft alles in unseren Tests, unter Windows hat es noch keiner richtig ausprobiert. Also sagt Bescheid, wenn etwas nicht klappt.</p>
+  <p class="msg" id="dl-msg" role="status" hidden></p>
+  <div class="dl">
+    <article data-side="client">
+      <h3>App für Spieler</h3>
+      <p>Installieren, Einladung vom Admin einfügen und losspielen.</p>
+      <div class="seg" role="group" aria-label="System für die App"><button data-kind="windows">Windows</button><button data-kind="appimage">Linux</button><button data-kind="deb">Debian, Ubuntu</button></div>
+      <a class="btn main" href="https://github.com/{{repo}}/releases"><span>Auf GitHub ansehen</span></a>
+      <p class="soft small file"></p>
+      <p class="soft small hint" data-for="windows">Windows meckert beim ersten Öffnen. Klick auf „Weitere Informationen“ und dann auf „Trotzdem ausführen“.</p>
+      <p class="soft small hint" data-for="appimage">Mach die Datei vorher in den Eigenschaften ausführbar, sonst startet sie nicht.</p>
+      <p class="soft small hint" data-for="deb">Einfach mit der Paketverwaltung öffnen. Bei Updates fragt Linux nach deinem Passwort.</p>
+      <a class="more" href="doku.html">Anleitung für Spieler</a>
+    </article>
+    <article data-side="server">
+      <h3>Programm für den Server</h3>
+      <p>Hält die Mods auf dem Server aktuell und nimmt euer Feedback an.</p>
+      <div class="seg" role="group" aria-label="System für den Server"><button data-kind="linux">Linux</button><button data-kind="windows">Windows</button></div>
+      <a class="btn main" href="https://github.com/{{repo}}/releases"><span>Auf GitHub ansehen</span></a>
+      <p class="soft small file"></p>
+      <p class="soft small hint" data-for="linux">Ab Ubuntu 22.04 oder Debian 12.</p>
+      <p class="soft small hint" data-for="windows">Entpacken und den Befehl aus der Anleitung ins Startskript eintragen.</p>
+      <a class="more" href="doku-server.html">Anleitung für den Server-Admin</a>
+    </article>
+  </div>
+  <p class="older"><a class="more" href="versionen.html">Ältere Versionen</a></p>
+</section>

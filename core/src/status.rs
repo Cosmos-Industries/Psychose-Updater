@@ -1,4 +1,5 @@
 //! Fragt den Minecraft-Server direkt nach seinem Status, wie die Serverliste im Spiel.
+use crate::pruefen::plain;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{io::{Read, Write}, net::{TcpStream, ToSocketAddrs}, time::{Duration, Instant}};
@@ -63,7 +64,7 @@ fn varint(mut n: u32, out: &mut Vec<u8>) {
     out.push(n as u8);
 }
 
-fn read_varint(r: &mut impl Read) -> Result<usize> {
+pub(crate) fn read_varint(r: &mut impl Read) -> Result<usize> {
     let mut n = 0u32;
     for i in 0..5 {
         let mut b = [0];
@@ -76,32 +77,48 @@ fn read_varint(r: &mut impl Read) -> Result<usize> {
     bail!("Ungültige Antwort")
 }
 
-pub fn ask(address: &str, wait: Duration) -> Result<Status> {
+pub(crate) fn connect(address: &str, wait: Duration) -> Result<TcpStream> {
     let (host, port) = split(address)?;
     let addrs = (host, port).to_socket_addrs().with_context(|| format!("{host} wurde nicht gefunden"))?;
     let mut last = None;
     for a in addrs {
-        let start = Instant::now();
         match TcpStream::connect_timeout(&a, wait) {
-            Ok(s) => return talk(s, host, port, wait, start.elapsed()),
+            Ok(s) => {
+                s.set_read_timeout(Some(wait))?;
+                s.set_write_timeout(Some(wait))?;
+                return Ok(s);
+            }
             Err(e) => last = Some(e),
         }
     }
     Err(last.map_or_else(|| anyhow::anyhow!("{host} wurde nicht gefunden"), Into::into))
 }
 
-fn talk(mut s: TcpStream, host: &str, port: u16, wait: Duration, ping: Duration) -> Result<Status> {
-    s.set_read_timeout(Some(wait))?;
-    s.set_write_timeout(Some(wait))?;
+/// Ein Paket, wie Minecraft es schickt: Länge und Inhalt
+pub(crate) fn frame(body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(body.len() + 3);
+    varint(body.len() as u32, &mut out);
+    out.extend(body);
+    out
+}
+
+/// Erstes Paket jeder Statusabfrage
+pub(crate) fn handshake(address: &str) -> Result<Vec<u8>> {
+    let (host, port) = split(address)?;
     let mut hello = vec![0];
     varint(767, &mut hello); // Protokoll von 1.21.1
     varint(host.len() as u32, &mut hello);
     hello.extend(host.as_bytes());
     hello.extend(port.to_be_bytes());
     hello.push(1);
-    let mut out = Vec::new();
-    varint(hello.len() as u32, &mut out);
-    out.extend(hello);
+    Ok(frame(&hello))
+}
+
+pub fn ask(address: &str, wait: Duration) -> Result<Status> {
+    let start = Instant::now();
+    let mut s = connect(address, wait)?;
+    let mut ping = start.elapsed();
+    let mut out = handshake(address)?;
     out.extend([1, 0]);
     s.write_all(&out)?;
     let len = read_varint(&mut s)?;
@@ -116,7 +133,13 @@ fn talk(mut s: TcpStream, host: &str, port: u16, wait: Duration, ping: Duration)
     }
     let n = read_varint(&mut r)?;
     let v: serde_json::Value = serde_json::from_slice(r.get(..n).context("Ungültige Antwort")?)?;
+    // Hinter einem Tunnel misst der Verbindungsaufbau nur den Weg bis zum Tunnel, deshalb fragt ein Ping den Server selbst
+    let mut pong = [0; 10];
+    let sent = Instant::now();
+    if s.write_all(&frame(&[1, 0, 0, 0, 0, 0, 0, 0, 1])).and_then(|()| s.read_exact(&mut pong)).is_ok() && pong[..2] == [9, 1] {
+        ping = sent.elapsed();
+    }
     let p = &v["players"];
-    let names = p["sample"].as_array().into_iter().flatten().filter_map(|x| x["name"].as_str()).filter(|n| !n.is_empty() && *n != "Anonymous Player").map(String::from);
-    Ok(Status { online: p["online"].as_u64().unwrap_or(0), max: p["max"].as_u64().unwrap_or(0), names: names.collect(), version: v["version"]["name"].as_str().unwrap_or("").into(), ping: ping.as_millis() as u64 })
+    let names = p["sample"].as_array().into_iter().flatten().filter_map(|x| x["name"].as_str()).filter(|n| !n.is_empty() && *n != "Anonymous Player").take(100).map(|n| plain(n, 40, false));
+    Ok(Status { online: p["online"].as_u64().unwrap_or(0), max: p["max"].as_u64().unwrap_or(0), names: names.collect(), version: plain(v["version"]["name"].as_str().unwrap_or(""), 60, false), ping: ping.as_millis() as u64 })
 }

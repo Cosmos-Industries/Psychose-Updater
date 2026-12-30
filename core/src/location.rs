@@ -1,19 +1,33 @@
-use crate::{http, pack::{Latest, Release}, sign, util};
+use crate::{http, pack::{Latest, Release}, releases, sign, util};
 use anyhow::{Context, Result, bail};
+use std::path::Path;
 
-/// Wo das Pack liegt. Spieler lesen beide Arten gleich, nur das Veröffentlichen unterscheidet sich.
+/// Wo das Pack liegt.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Location {
     /// `github:besitzer/repo` oder `github:besitzer/repo@branch`, das Repo muss öffentlich sein
     Github { owner: String, repo: String, branch: String, raw: String, api: String },
     /// `https://pack.example.de/psychose`
     Web { base: String },
+    /// `release:besitzer/repo`: Der Admin lädt das Modpack auf GitHub von Hand als Release hoch.
+    /// Daneben liegen am selben Ort (`home`) die Versionen der App.
+    Releases { list: String, modrinth: String, home: Box<Location> },
 }
 
 impl std::str::FromStr for Location {
     type Err = anyhow::Error;
     fn from_str(s: &str) -> Result<Self> {
         let s = s.trim().trim_end_matches('/');
+        let page = s.strip_suffix("/releases").filter(|s| s.starts_with("https://github.com/"));
+        if let Some(r) = s.strip_prefix("release:").or(page) {
+            let home: Location = if r.contains("://") { r.parse()? } else { format!("github:{r}").parse()? };
+            let list = match &home {
+                Location::Github { owner, repo, api, .. } => format!("{api}/repos/{owner}/{repo}/releases?per_page=20"),
+                Location::Web { base } => format!("{base}/releases"),
+                Location::Releases { .. } => bail!("Ungültige Adresse: {s}"),
+            };
+            return Ok(Location::Releases { list, modrinth: crate::publish::MODRINTH.into(), home: Box::new(home) });
+        }
         let gh = s.strip_prefix("github:").or_else(|| s.strip_prefix("https://github.com/"));
         let Some(gh) = gh else {
             http::check_url(s).context("Speicherort muss github:besitzer/repo oder https://… sein")?;
@@ -42,20 +56,28 @@ impl std::str::FromStr for Location {
 impl Location {
     /// Öffentliche Adresse einer Datei am Speicherort
     pub fn url(&self, path: &str) -> String {
-        let path = encode(path);
+        let encoded = encode(path);
         match self {
-            Location::Github { owner, repo, branch, raw, .. } => format!("{raw}/{owner}/{repo}/{branch}/{path}"),
-            Location::Web { base } => format!("{base}/{path}"),
+            Location::Releases { home, .. } => home.url(path),
+            Location::Github { owner, repo, branch, raw, .. } => format!("{raw}/{owner}/{repo}/{branch}/{encoded}"),
+            Location::Web { base } => format!("{base}/{encoded}"),
         }
     }
 
-    /// Neuester Stand, Unterschrift geprüft. Bei GitHub kann er durch deren Cache einige Minuten alt sein.
+    /// Neuester Stand. Die Unterschrift wird geprüft, nur Modpack-Releases haben keine.
+    /// Aus einem GitHub-Branch kann er durch deren Cache einige Minuten alt sein.
     pub fn latest(&self, keys: &[String]) -> Result<Latest> {
+        if let Location::Releases { list, .. } = self {
+            return releases::latest(list);
+        }
         let raw = http::get(&self.url("latest.json"), 1 << 20).context("Neueste Version abrufen")?;
         sign::open(&raw, keys)
     }
 
-    pub fn release(&self, latest: &Latest) -> Result<Release> {
+    pub fn release(&self, latest: &Latest, cache: &Path) -> Result<Release> {
+        if let Location::Releases { modrinth, .. } = self {
+            return releases::load(latest, modrinth, cache);
+        }
         Release::load(latest, |path, limit| http::get(&self.url(path), limit))
     }
 }
@@ -97,7 +119,11 @@ mod tests {
         assert_eq!(u("github:org/pack").unwrap(), "https://raw.githubusercontent.com/org/pack/main/a%20b.json");
         assert_eq!(u("https://github.com/org/pack@dev").unwrap(), "https://raw.githubusercontent.com/org/pack/dev/a%20b.json");
         assert_eq!(u("https://x.de/p/").unwrap(), "https://x.de/p/a%20b.json");
-        for s in ["github:org", "github:org/a/b", "github:../x", "http://x.de", "https://x.de/?a=1", "x"] {
+        for s in ["release:org/pack", "https://github.com/org/pack/releases", "release:https://github.com/org/pack"] {
+            let Location::Releases { list, .. } = s.parse().unwrap() else { panic!("{s}") };
+            assert_eq!(list, "https://api.github.com/repos/org/pack/releases?per_page=20");
+        }
+        for s in ["release:org", "release:http://x.de", "release:release:a/b", "github:org", "github:org/a/b", "github:../x", "http://x.de", "https://x.de/?a=1", "x"] {
             assert!(u(s).is_err(), "{s}");
         }
         assert_eq!(decode(&encode("config/ä b+c%.toml")).unwrap(), "config/ä b+c%.toml");

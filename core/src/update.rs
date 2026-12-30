@@ -252,13 +252,23 @@ impl Updater {
         if to.is_file() && digest_file(&i.format, &to)? == hash {
             return Ok(());
         }
-        let url = match &i.source {
-            Fetch::Url(u) => u.clone(),
-            Fetch::Pack(p) => from.url(p),
-        };
         fs::create_dir_all(to.parent().unwrap())?;
         let tmp = to.with_extension(format!("{}.tmp", random_hex(6)?));
         let res = (|| {
+            let url = match &i.source {
+                Fetch::Url(u) => u.clone(),
+                Fetch::Pack(p) => from.url(p),
+                Fetch::Zip { file, name } => {
+                    let mut f = fs::File::create(&tmp)?;
+                    crate::releases::extract(file, name, &mut f)?;
+                    f.sync_all()?;
+                    drop(f);
+                    if digest_file(&i.format, &tmp)? != hash {
+                        bail!("Prüfsumme stimmt nicht: {}", i.path);
+                    }
+                    return Ok(fs::rename(&tmp, &to)?);
+                }
+            };
             struct Tee<'a, R>(R, fs::File, &'a AtomicU64);
             impl<R: Read> Read for Tee<'_, R> {
                 fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
@@ -301,7 +311,8 @@ impl Updater {
     fn locked_update(&self, from: &Location, latest: &Latest, release: Option<&Release>, choices: &BTreeMap<String, bool>, repair: bool, progress: Progress) -> Result<Report> {
         let old = self.state()?;
         let mut state = old.clone().unwrap_or_default();
-        if latest.sequence < state.highest {
+        // Bei Releases darf der Admin ein kaputtes löschen, dann gilt wieder das davor
+        if latest.sequence < state.highest && !matches!(from, Location::Releases { .. }) {
             bail!("Der Speicherort liefert eine ältere Version als bereits bekannt ({}). Es wurde nichts geändert.", latest.version);
         }
         let mut wanted = state.choices.clone();
@@ -318,7 +329,7 @@ impl Updater {
         let release = match release {
             Some(r) => r,
             None => {
-                loaded = from.release(latest)?;
+                loaded = from.release(latest, &self.cache)?;
                 &loaded
             }
         };

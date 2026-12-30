@@ -1,0 +1,121 @@
+name: Release
+# Landet auf main eine neue Versionsnummer, entsteht daraus ein Release: app/Cargo.toml für die App,
+# core/Cargo.toml für das Server-Programm. Apps und Server erneuern sich dann von selbst.
+# Von Hand geht es auch mit einem Tag wie client-v0.1.0-alpha oder server-v0.1.0-alpha.
+# Ein Release entsteht erst, wenn für beide Systeme alles gebaut und getestet ist.
+on:
+  push:
+    branches: [main]
+    tags: ["client-v*", "server-v*"]
+  workflow_dispatch:
+env:
+  STUFE: alpha # leer lassen, sobald es keine Alpha mehr ist
+concurrency: release-${{ github.ref }}
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tags: ${{ steps.plan.outputs.tags }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tags=$GITHUB_REF_NAME
+          elif [ "$GITHUB_REF_NAME" = main ]; then
+            da=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+            tags=
+            for k in client:app server:core; do
+              v=$(sed -n 's/^version = "\(.*\)"$/\1/p' "${k#*:}/Cargo.toml" | head -1); t=${k%:*}-v$v
+              if ! printf '%s\n' "$da" | grep -qE "^${t//./\\.}(-|\$)"; then tags="$tags $t${STUFE:+-$STUFE}"; fi
+            done
+          fi
+          echo "Neu: ${tags:-nichts}"
+          echo "tags=$(jq -cn --arg t "${tags:-}" '$t | split(" ") | map(select(. != ""))')" >> "$GITHUB_OUTPUT"
+  build:
+    needs: plan
+    if: needs.plan.outputs.tags != '[]'
+    strategy:
+      matrix:
+        tag: ${{ fromJSON(needs.plan.outputs.tags) }}
+        os: [ubuntu-22.04, windows-latest] # altes Ubuntu, damit es auch auf älteren Systemen läuft
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    env:
+      TAG: ${{ matrix.tag }}
+      CLIENT: ${{ startsWith(matrix.tag, 'client-') }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Nummer im Tag und im Programm müssen gleich sein
+        run: |
+          v=${TAG#*-v}; v=${v%%-*}
+          d=core; [ "$CLIENT" = true ] && d=app
+          grep -qx "version = \"$v\"" $d/Cargo.toml
+      - if: runner.os == 'Linux' && env.CLIENT == 'true'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --locked
+        working-directory: core
+      - run: mkdir paket
+      - if: env.CLIENT == 'true'
+        run: |
+          npx --yes @tauri-apps/cli@2 build --bundles ${{ runner.os == 'Linux' && 'appimage,deb' || 'nsis' }}
+          cp target/release/bundle/*/*.{exe,AppImage,deb} ../paket/ 2>/dev/null || true
+        working-directory: app
+      - if: env.CLIENT != 'true'
+        run: |
+          cargo build --release --locked --bin psychose
+          cp pack-regeln.beispiel.toml ../docs/server-admin.md ../paket/
+          cp target/release/psychose* ../paket/ 2>/dev/null || true
+          rm -f ../paket/*.d ../paket/*.pdb
+          cd ../paket && ./psychose --version
+          # Das einzelne Programm ist für die Selbst-Aktualisierung
+          if [ "$RUNNER_OS" = Linux ]; then tar czf ../psychose-server-linux-x64.tar.gz *; cp psychose ../psychose-server-linux-x64
+          else 7z a ../psychose-server-windows-x64.zip '*'; cp psychose.exe ../psychose-server-windows-x64.exe; fi
+          rm -f * && mv ../psychose-server-* .
+        working-directory: core
+      - run: ls -l paket && [ -n "$(ls paket)" ]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.tag }}-${{ runner.os }}
+          path: paket/*
+          if-no-files-found: error
+  release:
+    needs: [plan, build]
+    strategy:
+      matrix:
+        tag: ${{ fromJSON(needs.plan.outputs.tags) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: paket, pattern: "${{ matrix.tag }}-*", merge-multiple: true }
+      - name: Anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ matrix.tag }}
+        run: |
+          cd paket
+          for f in *; do if [ "$f" != "${f// /-}" ]; then mv "$f" "${f// /-}"; fi; done
+          sha256sum * > SHA256SUMS && cat SHA256SUMS
+          v=${TAG#*-v}; k=${TAG%%-*}
+          pre=(); [[ $v == *-* ]] && pre=(--prerelease)
+          [ "$k" = client ] && titel="Client $v" || titel="Server $v"
+          # Wer das Release schon auf der GitHub-Seite angelegt hat, bekommt die Dateien dazu
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" * --clobber
+            gh release edit "$TAG" --title "$titel" --notes-file "../docs/release-$k.md" "${pre[@]}"
+          else
+            gh release create "$TAG" * --target "$GITHUB_SHA" --title "$titel" --notes-file "../docs/release-$k.md" "${pre[@]}"
+          fi

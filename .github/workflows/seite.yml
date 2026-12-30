@@ -1,0 +1,36 @@
+name: Seite
+# Baut die Webseite und stellt sie auf GitHub Pages. Einmal nötig: Settings, Pages, Source „GitHub Actions“.
+on:
+  push:
+    branches: [main]
+    paths: ["seite/**", "ui/**", "docs/**", ".github/workflows/seite.yml"]
+  pull_request:
+    paths: ["seite/**", "ui/**", "docs/**", ".github/workflows/seite.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bauen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install markdown==3.7
+      - run: python seite/bauen.py _site
+      - uses: actions/upload-pages-artifact@v3
+  hochladen:
+    needs: bauen
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - id: pages
+        uses: actions/deploy-pages@v4

@@ -3,7 +3,9 @@ Ein automatischer Updater für das Client Modpack der TGI, für Windows und Linu
 
 Er richtet das Modpack im vorhandenen Launcher ein, hält es bei jedem Spielstart aktuell und trägt den Server in die Serverliste ein. Tasten, Configs, Welten und eigene Mods bleiben erhalten.
 
-**Stand:** Unter Linux durchgespielt. Die App unter Windows, echte Launcher und das Veröffentlichen auf GitHub sind noch nicht ausprobiert. Eine offizielle Version gibt es noch nicht.
+**Stand:** Unter Linux durchgespielt. Die App unter Windows, echte Launcher, echtes GitHub und ein echter Tunnel sind noch nicht ausprobiert. Fertige Pakete gibt es als Alpha unter [Releases](https://github.com/Cosmos-Industries/Psychose-Updater/releases).
+
+Webseite mit Downloads und Doku: https://cosmos-industries.github.io/Psychose-Updater/ (Deutsch und Englisch)
 
 ## Für Spieler
 
@@ -11,15 +13,11 @@ Er richtet das Modpack im vorhandenen Launcher ein, hält es bei jedem Spielstar
 2. Bei mehreren Launchern einen auswählen, sonst geht es sofort los. Modrinth, CurseForge und einige andere brauchen einmal den Import einer kleinen Datei, die App zeigt sie an.
 3. Spielen. Updates kommen von selbst, umziehen geht später jederzeit.
 
-Klappt etwas nicht, sagt die App warum und bietet „Fehler melden“ an.
+Klappt etwas nicht, sagt die App warum und bietet „Fehler melden“ an. Wünsche und Lob gehen über Einstellungen, „Feedback geben“.
 
 ## Für den Admin
 
-1. Ein öffentliches GitHub-Repo für das Modpack anlegen und einen Token dafür erstellen, siehe [Anleitung](docs/speicherort.md#möglichkeit-a-github).
-2. In den Einstellungen fünfmal auf die Versionszeile klicken und einen Code festlegen. Den Schlüssel danach sichern.
-3. Unter „Speicherort“ Repo, Token, Serveradresse und Neustartzeiten eintragen.
-4. Veröffentlichen und die Einladung an die Spieler schicken.
-5. Den angezeigten Befehl in das Startskript des Minecraft-Servers einbauen.
+Modpack als `.mrpack` exportieren und auf GitHub als Release hochladen, mehr braucht es für eine neue Version nicht. Die Einrichtung steht Schritt für Schritt in der [Anleitung für den Server-Admin](docs/server-admin.md).
 
 ## Mehr
 
@@ -28,6 +26,7 @@ Klappt etwas nicht, sagt die App warum und bietet „Fehler melden“ an.
 - `core/`: der Kern, auch als Befehl `psychose` für Server und Admin
 - `core/helfer/`: die Starthilfe, die den Updater vor dem Spiel startet. Nach Änderungen `core/helfer/bauen.sh` ausführen
 - `app/`: die App mit Oberfläche (Tauri 2)
+- `seite/`: die Webseite. `python3 seite/bauen.py _site` baut sie, GitHub stellt sie nach jedem Merge online
 - `ui/`: die Oberfläche. `ui/index.html` lässt sich direkt im Browser öffnen und zeigt dann Beispieldaten
 
 ## App bauen
@@ -42,4 +41,20 @@ cd app && cargo run
 cd app && npx @tauri-apps/cli@2 build
 ```
 
-Mit `PSYCHOSE_DEFAULT_FROM` und `PSYCHOSE_DEFAULT_KEYS` beim Bauen ist das Modpack schon eingetragen, dann brauchen die Spieler keine Einladung. Fertige Pakete für Tests hängen auf GitHub am Workflow „App“.
+Steht in `core/vorgabe.txt` der Inhalt der `psychose-config.txt` aus dem Admin-Bereich, reicht den Spielern der kurze Einladungscode. Fertige Pakete für Tests hängen auf GitHub am Workflow „App“.
+
+## Schutz vor Geheimnissen
+
+Einmal je Rechner einschalten, danach verhindert git Commits und Pushes mit Tokens, Webhooks oder Schlüsseln:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+GitHub sucht zusätzlich in jedem Pull Request, dann läge das Geheimnis aber schon dort.
+
+## Neue Version herausgeben
+
+1. Nummer in `app/Cargo.toml` und `app/Cargo.lock` (App) oder `core/Cargo.toml` und den beiden `Cargo.lock` (Server) erhöhen, zum Beispiel auf `0.1.1`.
+2. Auf `main` mergen. GitHub baut und testet alles und legt das Release an, wenn es die Nummer noch nicht gibt. Ob es eine Alpha ist, steht oben in `.github/workflows/release.yml`.
+3. Apps und Server erneuern sich danach von selbst. Das geht nur, solange dieses Repo öffentlich ist.

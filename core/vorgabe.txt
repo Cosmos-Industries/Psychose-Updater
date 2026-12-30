@@ -1,0 +1,2 @@
+# Vorkonfigurierte Adresse des Modpacks. Verschlüsselt, der Schlüssel ist der Einladungscode.
+# Erzeugen: in der App im Admin-Bereich unter „Speicherort“. Den Inhalt der Datei psychose-config.txt hier einsetzen.

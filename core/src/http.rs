@@ -20,6 +20,8 @@ fn agent(url: &str) -> Result<&'static Agent> {
     check_url(url)?;
     let make = |https_only| {
         Agent::config_builder()
+            .max_idle_connections_per_host(crate::pack::LINES)
+            .max_idle_connections(4 * crate::pack::LINES)
             .user_agent(UA)
             .https_only(https_only) // gilt auch für Weiterleitungen
             .http_status_as_error(false)

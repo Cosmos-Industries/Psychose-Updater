@@ -170,7 +170,7 @@ impl Setup<'_> {
                 self.say("Erstelle Import-Datei");
                 let from: Location = self.quelle.from.parse()?;
                 let latest = from.latest(&self.quelle.keys)?;
-                write_atomic(&file, &import_file(zip, &from.release(&latest)?, &latest, &id)?)?;
+                write_atomic(&file, &import_file(zip, &from.release(&latest, &self.dirs.cache())?, &latest, &id)?)?;
                 self.say(format!("Warte, bis du die Datei in {} importiert hast: {}", l.kind.name(), file.display()));
                 told = true;
             }

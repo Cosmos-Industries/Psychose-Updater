@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use psychose::{gameserver, problem, publish, history, launchers::*, location::Location, pack::Side, publish::*, serve::Host, setup::*, sign, step::Step, transfer::What, update::{Report, Updater}};
+use psychose::{appupdate, gameserver, problem, publish, history, launchers::*, location::Location, pack::Side, publish::*, serve::Host, setup::*, sign, step::Step, transfer::What, update::{Report, Updater}, vorgabe};
 use std::{collections::BTreeMap, io::{IsTerminal, Write}, path::{Path, PathBuf}, sync::Mutex, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 /// Psychose Updater
@@ -13,11 +13,14 @@ struct Cli {
 
 #[derive(Args)]
 struct Source {
-    /// Speicherort: github:besitzer/repo oder https://pack.example.de
-    #[arg(long, env = "PSYCHOSE_FROM", default_value = option_env!("PSYCHOSE_DEFAULT_FROM").unwrap_or(""))]
+    /// Einladung vom Admin, enthält alles Nötige
+    #[arg(long, env = "PSYCHOSE_EINLADUNG", default_value = "")]
+    einladung: String,
+    /// Speicherort: release:besitzer/repo, github:besitzer/repo oder https://pack.example.de
+    #[arg(long, env = "PSYCHOSE_FROM", default_value = "")]
     from: String,
     /// Öffentlicher Schlüssel eines Admins, mehrere mit Komma
-    #[arg(long = "key", env = "PSYCHOSE_KEYS", value_delimiter = ',', default_value = option_env!("PSYCHOSE_DEFAULT_KEYS").unwrap_or(""))]
+    #[arg(long = "key", env = "PSYCHOSE_KEYS", value_delimiter = ',', default_value = "")]
     keys: Vec<String>,
 }
 
@@ -99,6 +102,9 @@ enum Cmd {
         /// Alle Dateien prüfen und beschädigte ersetzen
         #[arg(long)]
         repair: bool,
+        /// Dieses Programm auf dem Server nicht selbst erneuern
+        #[arg(long)]
+        no_self_update: bool,
     },
     /// Zurück zur vorherigen Version
     Rollback {
@@ -155,9 +161,13 @@ enum Cmd {
 
 impl Source {
     fn open(self) -> Result<(Location, Vec<String>)> {
+        if !self.einladung.trim().is_empty() {
+            let q = vorgabe::open(&vorgabe::text(), &self.einladung)?;
+            return Ok((q.from.parse()?, q.keys));
+        }
         let keys: Vec<String> = self.keys.into_iter().filter(|k| !k.trim().is_empty()).collect();
         if self.from.is_empty() || keys.is_empty() {
-            bail!("Speicherort (--from) und Admin-Schlüssel (--key) fehlen");
+            bail!("Die Einladung fehlt (--einladung)");
         }
         Ok((self.from.parse()?, keys))
     }
@@ -194,6 +204,25 @@ fn show(s: Step) {
         eprintln!();
         *last = 0;
     }
+}
+
+/// Erneuert auf dem Server zuerst dieses Programm und macht dann mit der neuen Version weiter. Klappt das nicht, läuft die alte.
+fn renew() -> Result<()> {
+    const DONE: &str = "PSYCHOSE_ERNEUERT";
+    if std::env::var_os(DONE).is_some() {
+        return Ok(());
+    }
+    let exe = std::env::current_exe()?;
+    match appupdate::server(&appupdate::project(), &exe, env!("CARGO_PKG_VERSION")) {
+        Ok(None) => return Ok(()),
+        Ok(Some(v)) => println!("Programm auf Version {v} aktualisiert"),
+        Err(e) => {
+            eprintln!("Neue Version des Programms nicht installiert: {e:#}");
+            return Ok(());
+        }
+    }
+    let status = std::process::Command::new(&exe).args(std::env::args_os().skip(1)).env(DONE, "1").status().context("Neue Version starten")?;
+    std::process::exit(status.code().unwrap_or(1));
 }
 
 fn report(r: &Report) {
@@ -346,7 +375,7 @@ fn run(cli: Cli) -> Result<()> {
             let note = || -> Result<Option<String>> {
                 let Some(st) = u.state()? else { return Ok(None) };
                 let latest = from.latest(&q.keys).ok();
-                let m = gameserver::want(&from, &st.reports, st.sequence, latest.as_ref()).and_then(|w| gameserver::mismatch(&st, &w));
+                let m = gameserver::want(&from, &st.reports, &st.listed, st.sequence, latest.as_ref(), &dirs.cache()).and_then(|w| gameserver::mismatch(&st, &w));
                 m.iter().for_each(|m| println!("Hinweis: {m}"));
                 Ok(m)
             };
@@ -387,7 +416,10 @@ fn run(cli: Cli) -> Result<()> {
                 Err(e) => return Err(e),
             }
         }
-        Cmd::Update { source, dir, side, with, without, repair } => {
+        Cmd::Update { source, dir, side, with, without, repair, no_self_update } => {
+            if side == Side::Server && !no_self_update {
+                renew()?;
+            }
             let choices: BTreeMap<String, bool> = with.into_iter().map(|m| (m, true)).chain(without.into_iter().map(|m| (m, false))).collect();
             let Some(dir) = dir else {
                 let list = dirs.registry()?.installs;
@@ -414,23 +446,26 @@ fn run(cli: Cli) -> Result<()> {
                 return Ok(());
             };
             let (from, keys) = match Quelle::read(&dir) {
-                Ok(q) if source.from.is_empty() => (q.from.parse()?, q.keys),
+                Ok(q) if source.from.is_empty() && source.einladung.trim().is_empty() => (q.from.parse()?, q.keys),
                 _ => source.open()?,
             };
             let u = Updater { dir, cache: dirs.cache(), side, keys };
             report(&u.update(&from, &choices, repair, &show)?);
             if let Side::Server = side
                 && let Some(st) = u.state()?
-                && let Some(base) = gameserver::base(&from, &st.reports)
             {
-                // Ein GitHub-Token gehört nicht auf den eigenen Server
-                match std::env::var("PSYCHOSE_TOKEN").ok().filter(|t| !t.starts_with("gh") && !t.starts_with("github_")) {
-                    None => println!("Hinweis: Ohne PSYCHOSE_TOKEN erfahren die Spieler nicht, ob ihre Mods zum Server passen."),
-                    // Der Minecraft-Server startet auch dann, wenn die Meldung nicht ankommt
-                    Some(t) => match gameserver::announce(&base, &t, &gameserver::Running { version: st.version, sequence: st.sequence, mods: st.shared }) {
-                        Ok(()) => println!("Version gemeldet, Spieler sehen einen Hinweis, wenn ihre Mods nicht passen."),
-                        Err(e) => eprintln!("Version nicht gemeldet: {e:#}"),
-                    },
+                let base = gameserver::base(&from, &st.reports);
+                let run = gameserver::Running { version: st.version, sequence: st.sequence, mods: st.shared };
+                // Der Minecraft-Server startet auch dann, wenn hier etwas nicht klappt
+                if let Err(e) = gameserver::mailbox(&u.dir, &u.keys, &run) {
+                    eprintln!("Feedback kommt auf dem Server nicht an: {e:#}");
+                }
+                // Nur mit eigenem Webserver (psychose serve). Ein GitHub-Token gehört nicht auf den eigenen Server.
+                if let Some(base) = base
+                    && let Some(t) = std::env::var("PSYCHOSE_TOKEN").ok().filter(|t| !t.starts_with("gh") && !t.starts_with("github_"))
+                    && let Err(e) = gameserver::announce(&base, &t, &run)
+                {
+                    eprintln!("Version nicht gemeldet: {e:#}");
                 }
             }
         }
@@ -440,7 +475,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Changelog { source } => {
             let (from, keys) = source.open()?;
-            for e in from.release(&from.latest(&keys)?)?.meta.changelog {
+            for e in from.release(&from.latest(&keys)?, &dirs.cache())?.meta.changelog {
                 println!("Version {}", e.version);
                 if !e.notes.is_empty() {
                     println!("{}", e.notes);
@@ -481,7 +516,7 @@ fn run(cli: Cli) -> Result<()> {
                     bail!("Abgebrochen, es wurde nichts veröffentlicht");
                 }
             }
-            target.upload(&p.files, &sign::seal(&p.latest, &key)?, &format!("Version {version}"), &show)?;
+            target.upload(&p.files, ("latest.json", &sign::seal(&p.latest, &key)?), &format!("Version {version}"), &show)?;
             println!("Version {version} ist veröffentlicht");
         }
         Cmd::Serve { dir, listen, keys } => {

@@ -1,4 +1,5 @@
 //! Vergleicht die lokale Instanz des Admins mit der letzten Version und veröffentlicht den neuen Stand.
+use crate::pruefen::forbidden;
 use crate::{http::{self, Method}, location::{Location, encode}, pack::*, sign, status::GameServer, step::{Progress, Step}, util::*};
 use anyhow::{Context, Result, bail};
 use base64::{Engine, prelude::BASE64_STANDARD as B64};
@@ -13,8 +14,11 @@ pub const MODRINTH: &str = "https://api.modrinth.com";
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rules {
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub minecraft: String,
+    #[serde(default)]
     pub neoforge: String,
     /// Ordner oder Dateien, die neben den Mods mitgeliefert werden, zum Beispiel "config"
     #[serde(default)]
@@ -107,6 +111,9 @@ impl Target {
         if let Some(f) = folder {
             return Ok(Target::Folder(f));
         }
+        if let Location::Releases { home, .. } = to {
+            return Target::new(home, None, token);
+        }
         let token = token.filter(|t| !t.trim().is_empty()).context("Zum Hochladen fehlt der Zugang: Umgebungsvariable PSYCHOSE_TOKEN setzen")?;
         let token = token.trim().to_string();
         Ok(match to {
@@ -114,6 +121,7 @@ impl Target {
                 Target::Github { api: format!("{api}/repos/{owner}/{repo}"), repo: format!("{owner}/{repo}"), branch: branch.clone(), token, head: None }
             }
             Location::Web { base } => Target::Server { base: base.clone(), token },
+            Location::Releases { .. } => unreachable!(),
         })
     }
 
@@ -141,7 +149,7 @@ impl Target {
     }
 
     /// Liest ohne Zwischenspeicher, damit nie auf einem alten Stand aufgebaut wird.
-    fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
+    pub fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
         match self {
             Target::Github { api, token, head, .. } => {
                 let head = head.as_ref().context("Nicht verbunden")?;
@@ -157,8 +165,8 @@ impl Target {
         }
     }
 
-    /// Lädt alles hoch. latest.json kommt zuletzt, vorher sehen Spieler nichts von der neuen Version.
-    pub fn upload(&self, files: &[(String, Vec<u8>)], latest: &[u8], message: &str, progress: Progress) -> Result<()> {
+    /// Lädt alles hoch. `last` (latest.json oder app.json) kommt zuletzt, vorher sehen Spieler nichts von der neuen Version.
+    pub fn upload(&self, files: &[(String, Vec<u8>)], last: (&str, &[u8]), message: &str, progress: Progress) -> Result<()> {
         let (all, n) = (files.len() as u64, std::sync::atomic::AtomicU64::new(0));
         let step = |p: &str| progress(Step::of(format!("Lade {p} hoch"), n.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1, all));
         match self {
@@ -167,7 +175,7 @@ impl Target {
                     step(p);
                     write_atomic(&d.join(p), b)?;
                 }
-                write_atomic(&d.join("latest.json"), latest)
+                write_atomic(&d.join(last.0), last.1)
             }
             Target::Server { base, token } => {
                 let auth = format!("Bearer {token}");
@@ -183,14 +191,14 @@ impl Target {
                     step(p);
                     put(p, b)
                 })?;
-                put("latest.json", latest)
+                put(last.0, last.1)
             }
             Target::Github { api, branch, token, head, .. } => {
                 let head = head.as_ref().context("Nicht verbunden")?;
                 let sha = |v: Value| v["sha"].as_str().map(String::from).context("Unerwartete Antwort von GitHub");
                 let commit = github(Method::Get, &format!("{api}/git/commits/{head}"), token, None)?;
                 let mut tree = commit["tree"]["sha"].as_str().context("Unerwartete Antwort von GitHub")?.to_string();
-                let last = ("latest.json".to_string(), latest.to_vec());
+                let last = (last.0.to_string(), last.1.to_vec());
                 let (mut batch, mut size) = (Vec::new(), 0);
                 let mut flush = |batch: &mut Vec<Value>| -> Result<()> {
                     if !batch.is_empty() {
@@ -199,7 +207,7 @@ impl Target {
                     Ok(())
                 };
                 for (p, b) in files.iter().chain([&last]) {
-                    if p != "latest.json" {
+                    if *p != last.0 {
                         step(p);
                     }
                     let mut e = json!({"path": p, "mode": "100644", "type": "blob"});
@@ -267,6 +275,23 @@ fn walk(root: &Path, rel: &str, out: &mut Vec<String>) -> Result<()> {
     Ok(())
 }
 
+/// Eindeutige Zugangsdaten. Damit wird nicht veröffentlicht, denn was einmal öffentlich war, bleibt es.
+fn certain_secret(text: &str) -> Option<&'static str> {
+    // Text nach dem Anfang, der mindestens so viele passende Zeichen haben muss
+    let long = |start: &str, n: usize| text.match_indices(start).any(|(i, _)| text[i + start.len()..].chars().take_while(|c| c.is_ascii_alphanumeric() || "_-".contains(*c)).count() >= n);
+    if ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"].iter().any(|s| long(s, 30)) {
+        Some("einen GitHub-Token")
+    } else if long("discord.com/api/webhooks/", 5) || long("discordapp.com/api/webhooks/", 5) {
+        Some("einen Discord-Webhook")
+    } else if text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----") {
+        Some("einen privaten Schlüssel")
+    } else if serde_json::from_str::<Value>(text).is_ok_and(|v| ["public", "salt", "nonce", "secret"].iter().all(|k| v[k].is_string())) {
+        Some("den Admin-Schlüssel")
+    } else {
+        None
+    }
+}
+
 /// Hinweis auf Passwörter oder Tokens in Configs, denn alles Veröffentlichte ist für jeden lesbar.
 fn looks_secret(text: &str) -> bool {
     text.lines().any(|l| {
@@ -284,7 +309,7 @@ fn slug(s: &str) -> String {
     s.split('-').filter(|x| !x.is_empty()).collect::<Vec<_>>().join("-")
 }
 
-fn category(tags: &[Value]) -> &'static str {
+pub(crate) fn category(tags: &[Value]) -> &'static str {
     let has = |t: &[&str]| tags.iter().any(|x| t.contains(&x.as_str().unwrap_or("")));
     match () {
         _ if has(&["library"]) => "Bibliothek",
@@ -297,7 +322,7 @@ fn category(tags: &[Value]) -> &'static str {
 }
 
 /// Sucht Mods über ihre Prüfsumme: Prüfsumme → (Version, Projekt)
-fn lookup(api: &str, hashes: &[String]) -> Result<BTreeMap<String, (Value, Value)>> {
+pub(crate) fn lookup(api: &str, hashes: &[String]) -> Result<BTreeMap<String, (Value, Value)>> {
     if hashes.is_empty() {
         return Ok(BTreeMap::new());
     }
@@ -364,7 +389,7 @@ pub fn plan(d: &Draft, target: &Target, key: &SigningKey) -> Result<Plan> {
         let e = e?;
         let name = e.file_name().to_str().context("Dateiname ist kein gültiger Text")?.to_string();
         let rule = d.rules.mods.iter().find(|r| matches(&r.pattern, &name)).cloned().unwrap_or_default();
-        if name.to_lowercase().ends_with(".jar") && e.path().is_file() && !rule.ignore && format!("mods/{name}") != crate::setup::HELPER_FILE {
+        if name.to_lowercase().ends_with(".jar") && e.path().is_file() && !rule.ignore && ![crate::setup::HELPER_FILE, crate::gameserver::MOD_FILE].contains(&&*format!("mods/{name}")) {
             (d.progress)(Step::new(format!("Lese {name}")));
             jars.push((digest_file("sha512", &e.path())?, name, rule));
         }
@@ -392,6 +417,7 @@ pub fn plan(d: &Draft, target: &Target, key: &SigningKey) -> Result<Plan> {
             u.clone()
         } else if rule.host {
             let data = fs::read(d.source.join("mods").join(&file))?;
+            crate::pruefen::jar(std::io::Cursor::new(&data), &file)?;
             let path = format!("files/{}/{file}", &sha256(&data)[..16]);
             safe_rel(&path)?;
             let url = d.public.url(&path);
@@ -409,6 +435,9 @@ pub fn plan(d: &Draft, target: &Target, key: &SigningKey) -> Result<Plan> {
             optional: rule.optional,
             project: hit.as_ref().and_then(|h| text(&h.1["project_id"])),
         };
+        if hit.is_none() {
+            warnings.push(format!("{} ist nicht bei Modrinth veröffentlicht. Nur mitliefern, wenn du der Quelle vertraust", info.name));
+        }
         let mut update = BTreeMap::new();
         if let Some((_, v, _)) = &hit {
             let t = [("mod-id", &v["project_id"]), ("version", &v["id"])];
@@ -452,8 +481,15 @@ pub fn plan(d: &Draft, target: &Target, key: &SigningKey) -> Result<Plan> {
     list.dedup();
     for path in list.into_iter().filter(|p| !d.rules.exclude.iter().any(|x| matches(x, p))) {
         safe_rel(&path)?;
+        if let Some(why) = forbidden(&path) {
+            bail!("{path} kann nicht ins Modpack: {why}. Trage die Datei unter „Nie mitliefern“ ein.");
+        }
         let data = fs::read(d.source.join(&path))?;
-        if std::str::from_utf8(&data).is_ok_and(looks_secret) {
+        let text = std::str::from_utf8(&data).unwrap_or_default();
+        if let Some(what) = certain_secret(text) {
+            bail!("{path} enthält {what}. Das Modpack ist öffentlich, deshalb wurde nichts hochgeladen. Nimm ihn heraus oder trage die Datei unter „Nie mitliefern“ ein.");
+        }
+        if looks_secret(text) {
             warnings.push(format!("{path} enthält vielleicht ein Passwort oder einen Token"));
         }
         if d.rules.force.iter().any(|x| matches(x, &path)) {
@@ -482,7 +518,7 @@ pub fn plan(d: &Draft, target: &Target, key: &SigningKey) -> Result<Plan> {
         versions,
     })?;
     let mb = serde_json::to_vec_pretty(&meta)?;
-    let latest = Latest { format: 1, sequence: before.map_or(1, |l| l.sequence + 1), version: d.version.into(), path: base.clone(), pack_sha256: ph, meta_sha256: sha256(&mb) };
+    let latest = Latest { format: 1, sequence: before.map_or(1, |l| l.sequence + 1), version: d.version.into(), path: base.clone(), pack_sha256: ph, meta_sha256: sha256(&mb), changelog: vec![] };
     files.extend([(format!("{base}/index.toml"), ib), (format!("{base}/pack.toml"), pb), (format!("{base}/psychose.json"), mb)]);
 
     // Der Stand muss sich so lesen lassen, wie ihn die Spieler lesen
@@ -492,7 +528,7 @@ pub fn plan(d: &Draft, target: &Target, key: &SigningKey) -> Result<Plan> {
 }
 
 /// Changelog aus dem Vergleich zweier Versionen
-fn diff(old: &Meta, new: &Meta) -> Vec<Change> {
+pub(crate) fn diff(old: &Meta, new: &Meta) -> Vec<Change> {
     let id = |m: &ModInfo| m.project.clone().unwrap_or_else(|| m.name.clone());
     let of = |m: &Meta| -> BTreeMap<String, ModInfo> { m.mods.iter().map(|x| (id(x), x.clone())).collect() };
     let (a, b) = (of(old), of(new));
@@ -552,6 +588,10 @@ mod tests {
     #[test]
     fn geheimnisse() {
         assert!(looks_secret("a=1\nbotToken = \"abcdefgh123\"") && looks_secret("\"password\": \"hunter2hunter2\","));
+        for t in [format!("x = \"ghp_{}\"", "a1".repeat(18)), format!("url: https://discord.com/api/webhooks/{}/abc", 123456), r#"{"public":"a","salt":"b","nonce":"c","secret":"d"}"#.into()] {
+            assert!(certain_secret(&t).is_some(), "{t}");
+        }
+        assert!(certain_secret("ghp_ kurz\nhttps://discord.com/api/webhooks/\nßghp_").is_none());
         assert!(!looks_secret("token = \"\"\n# password = abcdefghij\nuseToken = true"));
     }
 }

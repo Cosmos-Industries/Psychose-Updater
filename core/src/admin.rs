@@ -1,5 +1,5 @@
 //! Admin-Bereich der App: Schlüssel entsperren, Instanz vergleichen, veröffentlichen.
-use crate::{engine::{Engine, parse_invite}, history, http, launchers::*, location::Location, pack::Change, publish::*, sign, status::GameServer, step::Step, update::read_json, util::*};
+use crate::{pruefen, appupdate, discord, engine::{Engine, parse_invite}, history, http, launchers::*, link, location::Location, pack::Change, publish::*, setup::Quelle, sign, status::GameServer, step::Step, update::read_json, util::*, vorgabe};
 use anyhow::{Context, Result, bail};
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -211,24 +211,71 @@ impl Engine {
                 self.add_mods(&args::<A>(v)?.files, &to)
             }
             "publish" => self.publish(&key, v),
-            "reports" => {
-                let Some((base, auth)) = self.report_box()? else { return Ok(json!({"off": true})) };
-                let (code, body) = http::send(http::Method::Get, &format!("{base}/berichte"), &[("authorization", &auth)], &[])?;
-                match code {
-                    200 => Ok(json!({"list": serde_json::from_slice::<Value>(&body)?})),
-                    401 => bail!("Der Server lehnt den Zugang ab"),
-                    _ => Ok(json!({"off": true})),
+            "preset" => self.preset(&key),
+            "app" => {
+                let c = self.conf()?;
+                if c.to.is_empty() {
+                    return Ok(Value::Null);
                 }
+                let from: Location = c.to.parse()?;
+                let Some(r) = appupdate::latest(&from, &self.admin_keys(&key)?)? else { return Ok(Value::Null) };
+                let links: serde_json::Map<String, Value> = r.files.iter().map(|(os, f)| (os.clone(), from.url(&f.path).into())).collect();
+                Ok(json!({"version": r.app, "links": links}))
+            }
+            "app_publish" => self.publish_app(&key, v),
+            "reports" => {
+                // Berichte können an beiden Orten liegen, das Kürzel sagt beim Öffnen, an welchem
+                let mut list: Option<Vec<Value>> = None;
+                if let Some((base, auth)) = self.report_box()? {
+                    let (code, body) = http::send(http::Method::Get, &format!("{base}/berichte"), &[("authorization", &auth)], &[])?;
+                    match code {
+                        200 => list = Some(serde_json::from_slice(&body)?),
+                        401 => bail!("Der Server lehnt den Zugang ab"),
+                        _ => {}
+                    }
+                }
+                let game = self.game_address()?;
+                if !game.is_empty() {
+                    match link::list(&game, &key) {
+                        Ok(Some(l)) => {
+                            let more = l.iter().map(|e| {
+                                let mut v = serde_json::to_value(e)?;
+                                v["id"] = format!("mc-{}", e.id).into();
+                                Ok(v)
+                            });
+                            list.get_or_insert_default().extend(more.collect::<Result<Vec<_>>>()?);
+                        }
+                        Err(e) if list.is_none() => return Err(e),
+                        _ => {}
+                    }
+                }
+                Ok(list.map_or(json!({"off": true}), |mut l| {
+                    // Schreiben darf jeder, auch an der App vorbei
+                    for (k, max) in [("title", 160), ("from", pruefen::NAME), ("cause", 400)] {
+                        l.iter_mut().filter(|x| x.is_object()).for_each(|x| x[k] = pruefen::plain(x[k].as_str().unwrap_or_default(), max, false).into());
+                    }
+                    l.sort_by_key(|x| std::cmp::Reverse(x["time"].as_u64()));
+                    json!({"list": l})
+                }))
             }
             "report" | "report_done" => {
-                let id = v["id"].as_str().filter(|i| !i.is_empty() && i.chars().all(|c| c.is_ascii_hexdigit())).context("Ungültiger Bericht")?;
+                let id = v["id"].as_str().unwrap_or_default();
+                if let Some(id) = id.strip_prefix("mc-") {
+                    let game = self.game_address()?;
+                    if name == "report" {
+                        return Ok(json!({"text": pruefen::plain(&link::get(&game, &key, id)?, crate::report::MAX, true)}));
+                    }
+                    link::delete(&game, &key, id)?;
+                    return Ok(json!({}));
+                }
+                let id = Some(id).filter(|i| !i.is_empty() && i.chars().all(|c| c.is_ascii_hexdigit())).context("Ungültiger Bericht")?;
                 let (base, auth) = self.report_box()?.context("Kein Server für Berichte")?;
                 let m = if name == "report" { http::Method::Get } else { http::Method::Delete };
                 let (code, body) = http::send(m, &format!("{base}/berichte/{id}"), &[("authorization", &auth)], &[])?;
                 if code != 200 {
                     bail!("Der Server antwortet mit Fehler {code}: {}", http::short(&body));
                 }
-                Ok(json!({"text": String::from_utf8_lossy(&body)}))
+                Ok(json!({"text": pruefen::plain(&String::from_utf8_lossy(&body), crate::report::MAX, true)}))
             }
             _ => bail!("Unbekannter Befehl admin_{name}"),
         }
@@ -243,6 +290,53 @@ impl Engine {
             _ => return Ok(None),
         };
         Ok(self.secret(file)?.map(|t| (base, format!("Bearer {t}"))))
+    }
+
+    fn admin_keys(&self, key: &SigningKey) -> Result<Vec<String>> {
+        let mut keys = self.rules()?.admins;
+        keys.push(sign::public(key));
+        Ok(keys)
+    }
+
+    /// Verteilt eine neue Version der App an alle Spieler.
+    fn publish_app(&self, key: &SigningKey, v: Value) -> Result<Value> {
+        #[derive(Deserialize)]
+        struct A {
+            files: Vec<PathBuf>,
+        }
+        let list = args::<A>(v)?.files;
+        let c = self.conf()?;
+        if c.to.is_empty() {
+            bail!("Bitte zuerst eintragen, wo das Modpack liegen soll");
+        }
+        let r = self.job("App wird verteilt", |say| {
+            let mut target = Target::new(&c.to.parse()?, c.folder, self.token()?).map_err(|_| anyhow::anyhow!("Zum Hochladen fehlt noch der Zugang"))?;
+            say(Step::new("Verbinde mit dem Speicherort"));
+            target.connect()?;
+            let before = target.read(appupdate::INDEX)?.map(|raw| appupdate::open(&raw, &self.admin_keys(key)?)).transpose()?;
+            let (r, files) = appupdate::prepare(&list, before.as_ref(), history::now())?;
+            target.upload(&files, (appupdate::INDEX, &sign::seal(&r, key)?), &format!("App {}", r.app), say)?;
+            Ok(r)
+        })?;
+        self.log_admin(&format!("App {} verteilt", r.app), r.files.keys().cloned().collect());
+        Ok(json!({"version": r.app}))
+    }
+
+    /// Erzeugt Config-Datei und Einladungscode. Beide gehören zusammen, ein neuer Code braucht auch eine neue Datei.
+    fn preset(&self, key: &SigningKey) -> Result<Value> {
+        let to = self.conf()?.to;
+        if to.is_empty() {
+            bail!("Trage zuerst ein, wo das Modpack liegt");
+        }
+        let (text, code) = vorgabe::create(&Engine::invite(&to, &self.admin_keys(key)?.into_iter().collect()))?;
+        write_atomic(&self.admin_dir().join("einladung.txt"), sign::hide(key, &code)?.as_bytes())?;
+        write_atomic(&self.admin_dir().join(vorgabe::FILE), text.as_bytes())?;
+        Ok(json!({}))
+    }
+
+    /// Adresse des Minecraft-Servers. Bei Releases steht sie im Modpack.
+    fn game_address(&self) -> Result<String> {
+        Ok(Some(self.rules()?.server.address).filter(|a| !a.is_empty()).or_else(|| Some(self.pack()?.game.address)).unwrap_or_default())
     }
 
     fn log_admin(&self, title: &str, lines: Vec<String>) {
@@ -270,9 +364,15 @@ impl Engine {
         let mut keys: BTreeSet<String> = r.admins.iter().cloned().collect();
         keys.insert(public.clone());
         let invite = (!c.to.is_empty()).then(|| Engine::invite(&c.to, &keys));
-        let server = (!c.to.is_empty()).then(|| format!("psychose update --side server --dir /pfad/zum/server --from {} --key {}", c.to, keys.iter().cloned().collect::<Vec<_>>().join(",")));
-        Ok(json!({"public": public, "source": c.source, "to": c.to, "folder": c.folder, "token": self.token()?.is_some(), "sources": list,
-            "minecraft": r.minecraft, "neoforge": r.neoforge, "reports": r.reports, "game": r.server, "include": r.include, "exclude": r.exclude, "invite": invite, "server": server,
+        let file = self.admin_dir().join(vorgabe::FILE);
+        let preset = self.secret("einladung.txt")?.filter(|code| {
+            let q = fs::read_to_string(&file).ok().and_then(|t| vorgabe::open(&t, code).ok());
+            invite.is_some() && q.is_some_and(|q| Engine::invite(&q.from, &q.keys.into_iter().collect()) == invite.clone().unwrap_or_default())
+        }).map(|code| json!({"code": code, "file": file}));
+        let release = matches!(c.to.parse(), Ok(Location::Releases { .. }));
+        let server = (!c.to.is_empty()).then(|| format!("./psychose update --side server --dir /pfad/zum/server --einladung '{}'", invite.as_deref().unwrap_or_default()));
+        Ok(json!({"public": public, "source": c.source, "to": c.to, "folder": c.folder, "token": self.token()?.is_some(), "discord": self.secret("discord.txt")?.is_some(), "sources": list,
+            "minecraft": r.minecraft, "neoforge": r.neoforge, "reports": r.reports, "game": r.server, "include": r.include, "exclude": r.exclude, "invite": invite, "server": server, "release": release, "preset": preset, "address": self.game_address()?, "unknown": self.pack().map(|p| p.mods.into_iter().filter(|m| !m.known).map(|m| m.name).collect::<Vec<_>>()),
             "key_file": self.key_file(), "rules_file": self.admin_dir().join("pack-regeln.toml")}))
     }
 
@@ -285,6 +385,9 @@ impl Engine {
             token: Option<String>,
             reports: Option<String>,
             reports_token: Option<String>,
+            discord: Option<String>,
+            #[serde(default)]
+            discord_off: bool,
             game: Option<GameServer>,
             minecraft: Option<String>,
             neoforge: Option<String>,
@@ -299,6 +402,8 @@ impl Engine {
         }
         if let Some(t) = a.to {
             let t = t.trim().trim_end_matches('/').to_string();
+            // „besitzer/repo“ allein meint das Repo mit den Modpack-Releases
+            let t = if t.contains(':') || t.is_empty() { t } else { format!("release:{t}") };
             t.parse::<Location>()?;
             if t != c.to {
                 // Ein Zugang gilt nur für den Ort, für den er eingegeben wurde
@@ -328,14 +433,25 @@ impl Engine {
         r.neoforge = a.neoforge.unwrap_or(r.neoforge);
         r.include = a.include.unwrap_or(r.include);
         r.exclude = a.exclude.unwrap_or(r.exclude);
+        if let Some(d) = a.discord.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+            discord::check(d)?;
+        }
+        if a.discord_off {
+            let _ = fs::remove_file(self.admin_dir().join("discord.txt"));
+        }
         self.save_conf(&c)?;
         self.save_rules(&r)?;
-        for (t, file) in [(a.token, "zugang.txt"), (a.reports_token, "berichte.txt")] {
+        for (t, file) in [(a.token, "zugang.txt"), (a.discord, "discord.txt"), (a.reports_token, "berichte.txt")] {
             if let Some(t) = t.filter(|t| !t.trim().is_empty()) {
                 write_atomic(&self.admin_dir().join(file), sign::hide(key, t.trim())?.as_bytes())?;
             }
         }
         self.admin().seen = None;
+        // Bei Releases gibt es kein Veröffentlichen in der App, der Admin spielt trotzdem mit und braucht die Serveradresse
+        if matches!(c.to.parse(), Ok(Location::Releases { .. })) && self.quelle().is_none() {
+            self.connect(&Quelle { from: c.to, keys: self.admin_keys(key)?, paused: false })?;
+            self.refresh();
+        }
         Ok(Value::Null)
     }
 
@@ -426,24 +542,32 @@ impl Engine {
         let a: A = args(v)?;
         let version = a.version.trim();
         let seen = self.admin().seen.clone().context("Bitte zuerst vergleichen")?;
-        let changes = self.job(&format!("Version {version} wird veröffentlicht"), |say| {
+        let (changes, list) = self.job(&format!("Version {version} wird veröffentlicht"), |say| {
             self.draft(key, version, a.notes.trim(), say, |p, target| {
                 let now: Vec<String> = p.changes.iter().map(Change::to_string).collect();
                 if now != seen {
                     bail!("Der Ordner hat sich seit dem Vergleich geändert. Bitte sieh dir die Änderungen noch einmal an.");
                 }
-                target.upload(&p.files, &sign::seal(&p.latest, key)?, &format!("Version {version}"), say)?;
-                Ok(now)
+                target.upload(&p.files, ("latest.json", &sign::seal(&p.latest, key)?), &format!("Version {version}"), say)?;
+                Ok((now, p.changes))
             })
         })?;
         self.admin().seen = None;
         self.log_admin(&format!("Version {version} veröffentlicht"), changes);
+        // Die Version ist schon draußen, ein Fehler bei Discord ändert daran nichts
+        let discord = match self.secret("discord.txt")? {
+            Some(url) => discord::announce(&url, version, a.notes.trim(), &list).err().map(|e| e.to_string()),
+            None => None,
+        };
+        if let Some(e) = &discord {
+            let _ = history::add(&self.dirs, "Admin", "Nachricht in Discord nicht gesendet", vec![e.clone()], true);
+        }
         // Der Admin spielt selbst mit, also gleich verbinden
         if self.quelle().is_none() {
             let invite = self.admin_status(key)?["invite"].as_str().unwrap_or("").to_string();
             self.connect(&parse_invite(&invite)?)?;
         }
-        Ok(json!({"version": version}))
+        Ok(json!({"version": version, "discord": discord}))
     }
 }
 

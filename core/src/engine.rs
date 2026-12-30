@@ -1,5 +1,5 @@
 //! Steuerung der App: ein Befehl mit JSON rein, JSON raus. Läuft ohne Fenster und ist deshalb vollständig testbar.
-use crate::{gameserver::{Want, mismatch, want}, admin::Admin, history, http, launchers::*, location::Location, pack::{Entry, Latest, Release, Side}, play, problem::{self, Fix, Problem, Source}, report, setup::*, status::{self, GameServer}, step::Step, transfer::What, update::{Report, game_running, mod_field, read_json}, util::*};
+use crate::{appupdate, gameserver::{Want, mismatch, want}, admin::Admin, history, http, launchers::*, link, location::Location, pack::{Entry, Latest, Release, Side}, play, pruefen, problem::{self, Fix, Problem, Source}, report, setup::*, status::{self, GameServer}, step::Step, transfer::What, update::{Report, game_running, mod_field, read_json}, util::*, vorgabe};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -62,6 +62,9 @@ pub struct PackMod {
     pub optional: bool,
     pub default: bool,
     pub path: String,
+    /// Die Datei ist genau so bei Modrinth veröffentlicht
+    #[serde(default)]
+    pub known: bool,
 }
 
 impl PackInfo {
@@ -69,7 +72,7 @@ impl PackInfo {
         let mods = r.meta.mods.iter().filter_map(|m| {
             let i = r.items.iter().find(|i| i.managed.as_ref().is_some_and(|x| x.name == m.name && (m.optional == x.option.is_some())))?;
             let default = i.managed.as_ref()?.option.as_ref().is_none_or(|o| o.default);
-            Some(PackMod { name: m.name.clone(), version: m.version.clone(), category: m.category.clone(), side: m.side, optional: m.optional, default, path: i.path.clone() })
+            Some(PackMod { name: m.name.clone(), version: m.version.clone(), category: m.category.clone(), side: m.side, optional: m.optional, default, path: i.path.clone(), known: m.project.is_some() })
         });
         PackInfo { from: from.into(), version: r.latest.version.clone(), sequence: r.latest.sequence, versions: r.versions.clone(), changelog: r.meta.changelog.clone(), mods: mods.collect(), reports: r.meta.reports.clone(), game: r.meta.game.clone() }
     }
@@ -98,6 +101,22 @@ struct Live {
     hints: BTreeMap<PathBuf, String>,
     /// passende Version je Spielordner und der zuletzt gemeldete Hinweis
     wants: BTreeMap<PathBuf, (Want, Option<String>)>,
+    app: Option<AppReady>,
+    app_error: Option<String>,
+}
+
+/// Neue Version der App. Ohne Datei muss der Spieler sie selbst laden.
+#[derive(Clone, Debug, Serialize)]
+pub struct AppReady {
+    pub version: String,
+    pub file: Option<PathBuf>,
+    pub url: String,
+    /// nur auf Knopfdruck, weil das System nach dem Passwort fragt
+    pub ask: bool,
+    /// ein Versuch hat schon nicht geklappt, dann nur noch auf Wunsch
+    pub failed: bool,
+    #[serde(skip)]
+    pub expect: appupdate::AppFile,
 }
 
 /// Neuester Stand je Speicherort
@@ -107,10 +126,15 @@ pub struct Engine {
     pub dirs: Dirs,
     /// Befehlszeilenprogramm neben der App, wird für Prism fest abgelegt
     pub cli: PathBuf,
+    /// Version der App und ihr Paket ("windows", "linux"), falls sie sich selbst erneuern kann
+    pub version: String,
+    pub package: Option<String>,
     pub neoforge: String,
     pub modrinth: String,
-    /// beim Bauen eingetragener Speicherort
-    pub baked: Quelle,
+    /// Liste der Releases, aus denen sich die App erneuert
+    pub project: String,
+    /// Config-Datei mit der verschlüsselten Adresse des Modpacks, siehe `vorgabe`
+    pub vorgabe: String,
     pub emit: Box<dyn Fn(Event) + Send + Sync>,
     live: Mutex<Live>,
     work: Mutex<()>,
@@ -119,6 +143,19 @@ pub struct Engine {
 
 fn args<T: serde::de::DeserializeOwned>(v: Value) -> Result<T> {
     serde_json::from_value(v).context("Ungültige Eingabe")
+}
+
+#[derive(Deserialize)]
+struct Feedback {
+    topic: String,
+    kind: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    note: String,
+    #[serde(default)]
+    log: bool,
+    text: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -153,8 +190,8 @@ fn install_id(i: &Install) -> String {
 }
 
 impl Engine {
-    pub fn new(dirs: Dirs, cli: PathBuf, baked: Quelle, emit: Box<dyn Fn(Event) + Send + Sync>) -> Engine {
-        Engine { dirs, cli, neoforge: NEOFORGE.into(), modrinth: crate::publish::MODRINTH.into(), baked, emit, live: Default::default(), work: Default::default(), admin: Default::default() }
+    pub fn new(dirs: Dirs, cli: PathBuf, vorgabe: String, emit: Box<dyn Fn(Event) + Send + Sync>) -> Engine {
+        Engine { dirs, cli, version: env!("CARGO_PKG_VERSION").into(), package: None, neoforge: NEOFORGE.into(), modrinth: crate::publish::MODRINTH.into(), project: appupdate::project(), vorgabe, emit, live: Default::default(), work: Default::default(), admin: Default::default() }
     }
 
     fn live(&self) -> MutexGuard<'_, Live> {
@@ -176,8 +213,7 @@ impl Engine {
     /// Woher neue Instanzen ihr Pack bekommen
     pub fn quelle(&self) -> Option<Quelle> {
         let s = self.settings();
-        let q = if s.from.is_empty() { self.baked.clone() } else { Quelle { from: s.from, keys: s.keys, paused: false } };
-        (!q.from.is_empty()).then_some(q)
+        (!s.from.is_empty()).then_some(Quelle { from: s.from, keys: s.keys, paused: false })
     }
 
     pub(crate) fn pack(&self) -> Option<PackInfo> {
@@ -313,6 +349,7 @@ impl Engine {
                 Ok(Value::Null)
             }
             "report" => return self.report(args(v)?),
+            "feedback" => return self.feedback(args(v)?),
             "ui_error" => {
                 // Fehler in der Oberfläche landen wie Abstürze in der Liste
                 let text: String = v["text"].as_str().unwrap_or("").chars().take(4000).collect();
@@ -366,7 +403,7 @@ impl Engine {
         let pack = pack.map(|p| json!({"version": p.version, "sequence": p.sequence, "versions": p.versions, "changelog": p.changelog, "mods": p.mods.len()}));
         let s = self.settings();
         Ok(json!({
-            "app": env!("CARGO_PKG_VERSION"), "source": quelle.map(|q| q.from), "launchers": list, "pending": pending, "pack": pack,
+            "app": self.version, "app_update": live.app, "source": quelle.map(|q| q.from), "launchers": list, "pending": pending, "pack": pack,
             "settings": {"background": s.background, "notify": s.notify}, "job": live.job, "checked": live.checked, "next": live.next,
             "problems": problem::list(&self.dirs), "offline": live.offline, "waiting": live.waiting, "admin": self.has_admin(), "data": self.dirs.app,
         }))
@@ -380,7 +417,7 @@ impl Engine {
     }
 
     fn set_source(&self, invite: &str) -> Result<Value> {
-        let q = parse_invite(invite)?;
+        let q = vorgabe::open(&self.vorgabe, invite)?;
         let latest = q.from.parse::<Location>()?.latest(&q.keys)?;
         for i in self.dirs.registry()?.installs {
             if i.dir.is_dir() {
@@ -398,7 +435,7 @@ impl Engine {
         let from: Location = q.from.parse()?;
         let latest = from.latest(&q.keys)?;
         let known = self.pack().is_some_and(|p| p.from == q.from && p.sequence == latest.sequence);
-        let release = if known { None } else { Some(from.release(&latest)?) };
+        let release = if known { None } else { Some(from.release(&latest, &self.dirs.cache())?) };
         if let Some(r) = &release {
             write_atomic(&self.dirs.app.join("pack.json"), &serde_json::to_vec(&PackInfo::new(&q.from, r))?)?;
         }
@@ -531,22 +568,58 @@ impl Engine {
     /// Bericht zeigen oder senden. Gesendet wird genau der Text, den der Spieler gesehen hat.
     fn report(&self, a: ReportArgs) -> Result<Value> {
         let p = problem::list(&self.dirs).into_iter().find(|p| p.id == a.id).context("Das hat sich schon erledigt")?;
+        pruefen::input(&a.name, pruefen::NAME, "Dein Name")?;
+        pruefen::input(&a.note, pruefen::NOTE, "Deine Nachricht")?;
         let Some(text) = a.text else {
             return Ok(json!({"text": report::build(&self.dirs, &p, &a.name, &a.note)}));
         };
+        let sent = self.deliver(&p.id, &text)?;
+        if sent["sent"] == true {
+            problem::edit(&self.dirs, |l| l.iter_mut().filter(|p| p.id == a.id).for_each(|p| p.sent = true));
+            self.log(&p.launcher, "Fehlerbericht an den Admin gesendet", vec![p.title], false);
+            self.changed();
+        }
+        Ok(sent)
+    }
+
+    /// Wunsch, Lob oder Problem. Erst Vorschau, dann senden, wie beim Fehlerbericht.
+    fn feedback(&self, a: Feedback) -> Result<Value> {
+        let Some(text) = a.text else {
+            let i = self.first().ok();
+            return Ok(json!({"text": report::feedback(&self.dirs, &a.topic, &a.kind, i.as_ref(), &a.name, &a.note, a.log)?}));
+        };
+        if text.trim().is_empty() {
+            bail!("Bitte schreibe erst etwas");
+        }
+        let sent = self.deliver(&random_hex(6)?, &text)?;
+        if sent["sent"] == true {
+            self.log("", "Feedback an den Admin gesendet", text.lines().take(1).map(String::from).collect(), false);
+            self.changed();
+        }
+        Ok(sent)
+    }
+
+    fn deliver(&self, id: &str, text: &str) -> Result<Value> {
+        let text = &pruefen::plain(text, usize::MAX, true);
+        if text.len() > report::MAX {
+            bail!("Die Nachricht ist zu groß");
+        }
         let base = self.pack().map(|p| p.reports).filter(|r| !r.is_empty()).or_else(|| match self.quelle()?.from.parse() {
             Ok(Location::Web { base }) => Some(base),
             _ => None,
         });
-        let sent = base.map(|b| report::send(&b, &text));
+        let mut sent = base.map(|b| report::send(&b, text));
+        if !matches!(sent, Some(Ok(true)))
+            && let Some(game) = self.pack().map(|p| p.game.address).filter(|a| !a.is_empty())
+            && let Some(q) = self.quelle()
+        {
+            sent = Some(link::report(&game, &q.keys, text));
+        }
         if let Some(Ok(true)) = sent {
-            problem::edit(&self.dirs, |l| l.iter_mut().filter(|p| p.id == a.id).for_each(|p| p.sent = true));
-            self.log(&p.launcher, "Fehlerbericht an den Admin gesendet", vec![p.title], false);
-            self.changed();
             return Ok(json!({"sent": true}));
         }
         // Kein Server oder nicht erreichbar: als Datei zum selbst Verschicken
-        let file = self.dirs.app.join("berichte").join(format!("Psychose-Fehlerbericht-{}.txt", p.id));
+        let file = self.dirs.app.join("berichte").join(format!("Psychose-Bericht-{id}.txt"));
         write_atomic(&file, text.as_bytes())?;
         let why = match sent {
             Some(Err(e)) => format!("{e:#}"),
@@ -555,8 +628,71 @@ impl Engine {
         Ok(json!({"sent": false, "file": file, "why": why}))
     }
 
-    /// Prüft auf Updates und installiert sie. Fehler landen in Anzeige und Verlauf.
+    /// Prüft Modpack und App auf Updates. Fehler landen in Anzeige und Verlauf.
     pub fn refresh(&self) {
+        self.refresh_pack();
+        self.refresh_app();
+    }
+
+    fn tried(&self) -> PathBuf {
+        self.dirs.app.join("app/versucht")
+    }
+
+    fn refresh_app(&self) {
+        let Some(q) = self.quelle().filter(|_| self.live().offline.is_none()) else { return };
+        let find = || -> Result<Option<AppReady>> {
+            let from: Location = q.from.parse()?;
+            let Some(r) = appupdate::newest(&self.project, &from, &q.keys)?.filter(|r| appupdate::newer(&r.app, &self.version)) else { return Ok(None) };
+            let os = if cfg!(windows) { "windows" } else { "linux" };
+            let Some(f) = r.files.get(self.package.as_deref().unwrap_or(os)) else { return Ok(None) };
+            let failed = fs::read_to_string(self.tried()).is_ok_and(|t| t == r.app);
+            let ready = AppReady { version: r.app, file: None, url: appupdate::address(&from, f), ask: self.package.as_deref() == Some("deb"), failed, expect: f.clone() };
+            if self.package.is_none() {
+                return Ok(Some(ready));
+            }
+            if let Some(old) = self.live().app.clone().filter(|a| a.expect == *f && a.file.as_ref().is_some_and(|p| p.is_file())) {
+                return Ok(Some(old));
+            }
+            let file = self.job(&format!("App {} wird geladen", ready.version), |say| appupdate::fetch(&self.dirs, &from, f, say))?;
+            self.log("", &format!("App {} geladen", ready.version), vec![if ready.ask { "Zum Installieren auf „Jetzt installieren“ klicken" } else { "Wird installiert, sobald das Fenster zu ist" }.into()], false);
+            Ok(Some(AppReady { file: Some(file), ..ready }))
+        };
+        match find() {
+            Ok(a) => {
+                let mut l = self.live();
+                (l.app, l.app_error) = (a, None);
+            }
+            Err(e) => {
+                let t = format!("{e:#}");
+                if self.live().app_error.replace(t.clone()) != Some(t.clone()) {
+                    self.log("", "Neue Version der App ließ sich nicht laden", vec![t], true);
+                }
+            }
+        }
+        self.changed();
+    }
+
+    /// Ist eine neue Version der App da, die ohne Nachfrage installiert werden darf?
+    pub fn app_waiting(&self) -> bool {
+        let l = self.live();
+        l.job.is_none() && l.app.as_ref().is_some_and(|a| a.file.is_some() && !a.failed && !a.ask)
+    }
+
+    /// Gibt die neue Version zum Installieren heraus und merkt sich den Versuch, damit es keine Endlosschleife gibt.
+    pub fn take_app(&self) -> Result<(PathBuf, String)> {
+        if self.live().job.is_some() {
+            bail!("Es läuft gerade noch etwas anderes. Bitte kurz warten.");
+        }
+        let a = self.live().app.take().context("Es gibt keine neue Version der App")?;
+        let file = a.file.context("Diese Installation kann sich nicht selbst erneuern")?;
+        if !appupdate::check(&file, &a.expect) {
+            bail!("Die neue Version der App ist beschädigt und wird noch einmal geladen");
+        }
+        write_atomic(&self.tried(), a.version.as_bytes())?;
+        Ok((file, a.expect.sha256))
+    }
+
+    fn refresh_pack(&self) {
         let now = history::now();
         self.live().next = now + EVERY;
         let main = self.quelle();
@@ -652,7 +788,7 @@ impl Engine {
         for (i, q) in installs {
             let (Ok(from), Ok(Some(st))) = (q.from.parse(), updater(&self.dirs, &i.dir, &[]).state()) else { continue };
             let latest = sources.get(&q.from).and_then(|r| r.as_ref().ok()).map(|r| &r.1);
-            let Some(w) = want(&from, &st.reports, st.sequence, latest) else { continue };
+            let Some(w) = want(&from, &st.reports, &st.listed, st.sequence, latest, &self.dirs.cache()) else { continue };
             let text = mismatch(&st, &w);
             let before = self.live().wants.get(&i.dir).and_then(|w| w.1.clone());
             if text.is_some() && text != before {
@@ -858,7 +994,7 @@ impl Engine {
             bail!("Dieser Ordner gehört zu keinem bekannten Launcher. Bitte starte das Spiel dort selbst.");
         }
         if !game_running(&i.dir) {
-            self.refresh();
+            self.refresh_pack();
         }
         play::open(i.launcher, Some(i))?;
         Ok(json!({"direct": i.launcher.how() == How::Instance, "name": i.launcher.name()}))
@@ -881,7 +1017,7 @@ impl Engine {
         let pack = self.pack().unwrap_or_default();
         for m in &pack.mods {
             let on = !m.optional || choices.get(&m.name.to_lowercase()).copied().unwrap_or(m.default);
-            out.push(json!({"name": m.name, "version": m.version, "category": m.category, "side": m.side, "optional": m.optional, "own": false, "on": on, "size": size(&m.path), "path": m.path}));
+            out.push(json!({"name": m.name, "version": m.version, "category": m.category, "side": m.side, "optional": m.optional, "own": false, "known": m.known, "on": on, "size": size(&m.path), "path": m.path}));
         }
         if let (Some(d), Some(u)) = (&dir, &u) {
             for e in fs::read_dir(d.join("mods")).into_iter().flatten().flatten() {
@@ -922,21 +1058,32 @@ impl Engine {
     }
 
     pub(crate) fn add_mods(&self, files: &[PathBuf], dir: &Path) -> Result<Value> {
-        let mut added = Vec::new();
+        let (mut added, mut hashes) = (Vec::new(), Vec::new());
         for f in files {
             let name = f.file_name().and_then(|n| n.to_str()).context("Ungültiger Dateiname")?;
             if !name.to_lowercase().ends_with(".jar") || !f.is_file() {
                 bail!("{name} ist keine JAR-Datei");
             }
+            pruefen::jar(fs::File::open(f)?, name)?;
             let to = dir.join("mods").join(name);
             if to.exists() {
                 bail!("{name} gibt es dort schon");
             }
-            write_atomic(&to, &fs::read(f)?)?;
+            let data = fs::read(f)?;
+            hashes.push(digest("sha512", &data[..])?);
+            write_atomic(&to, &data)?;
             added.push(name.to_string());
         }
         self.log("", "Eigene Mod hinzugefügt", added.iter().map(|a| format!("{a} nach {}", dir.join("mods").display())).collect(), false);
-        Ok(json!({"added": added}))
+        // An Modrinth geht nur die Prüfsumme, nie die Datei
+        let warning = match crate::publish::lookup(&self.modrinth, &hashes) {
+            Ok(known) => {
+                let new: Vec<&str> = added.iter().zip(&hashes).filter(|(_, h)| !known.contains_key(*h)).map(|(a, _)| a.as_str()).collect();
+                (!new.is_empty()).then(|| format!("Nicht bei Modrinth veröffentlicht: {}. Mods sind Programme. Behalte sie nur, wenn du der Quelle vertraust.", new.join(", ")))
+            }
+            Err(_) => Some("Modrinth ist nicht erreichbar, die Herkunft wurde nicht geprüft.".into()),
+        };
+        Ok(json!({"added": added, "warning": warning}))
     }
 
     /// Fertige Einladung für Spieler
@@ -946,6 +1093,10 @@ impl Engine {
 
     /// Alles Nötige beim Programmstart
     pub fn start(&self) {
+        if fs::read_to_string(self.tried()).is_ok_and(|t| !appupdate::newer(&t, &self.version)) {
+            let _ = fs::remove_file(self.tried());
+            self.log("", &format!("App auf Version {} aktualisiert", self.version), vec![], false);
+        }
         if self.dirs.registry().is_ok_and(|r| !r.installs.is_empty())
             && let Err(e) = install_exe(&self.dirs, &self.cli)
         {
