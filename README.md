@@ -1,2 +1,2 @@
 # Psychose-Updater
-Ein automatischer Updater für das Client Modpack der TGI:
+Ein automatischer Updater für das Client Modpack der TGI.
