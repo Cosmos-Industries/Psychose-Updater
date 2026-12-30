@@ -34,6 +34,16 @@ impl State {
     }
 }
 
+/// Mods mit einem dieser Dienste lädt NeoForge schon vor der Starthilfe
+const SERVICES: [&str; 6] = [
+    "cpw.mods.modlauncher.api.ITransformationService",
+    "net.neoforged.neoforgespi.locating.IModFileCandidateLocator",
+    "net.neoforged.neoforgespi.locating.IModFileReader",
+    "net.neoforged.neoforgespi.locating.IDependencyLocator",
+    "net.neoforged.neoforgespi.earlywindow.GraphicsBootstrapper",
+    "net.neoforged.neoforgespi.earlywindow.ImmediateWindowProvider",
+];
+
 /// Eine einzelne Änderung im Spielordner
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Op {
@@ -122,6 +132,22 @@ impl Updater {
     /// Hat der Updater diese Datei installiert?
     pub fn owns(&self, path: &str) -> bool {
         self.state().ok().flatten().is_some_and(|s| s.files.contains_key(path))
+    }
+
+    /// Hat das startende Spiel schon etwas geladen, das dieses Update ersetzt hat?
+    /// Das betrifft NeoForge selbst und Mods mit eigenen Diensten. Alle anderen liest NeoForge erst danach ein.
+    pub fn needs_restart(&self, r: &Report, neoforge: &str) -> bool {
+        let services = |p: &Path| {
+            let names = || Some(zip::ZipArchive::new(fs::File::open(p).ok()?).ok()?.file_names().any(|n| SERVICES.iter().any(|s| n.strip_prefix("META-INF/services/") == Some(s))));
+            names().unwrap_or(false)
+        };
+        let changed = |list: &[String], root: &Path| list.iter().filter(|p| p.ends_with(".jar")).any(|p| services(&root.join(p)));
+        let new = !(r.current || r.skipped);
+        new && (r.versions.get("neoforge").is_some_and(|v| v != neoforge)
+            || changed(&r.added, &self.dir)
+            || changed(&r.replaced, &self.dir)
+            || changed(&r.replaced, &self.own("backup"))
+            || changed(&r.removed, &self.own("backup")))
     }
 
     /// Auswahl der optionalen Mods
@@ -468,11 +494,13 @@ pub fn game_running(dir: &Path) -> bool {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     let Ok(dir) = dir.canonicalize() else { return false };
     let mut s = System::new();
-    let what = ProcessRefreshKind::nothing().with_cwd(UpdateKind::Always).with_cmd(UpdateKind::Always);
+    let what = ProcessRefreshKind::nothing().without_tasks().with_cwd(UpdateKind::Always).with_cmd(UpdateKind::Always);
     s.refresh_processes_specifics(ProcessesToUpdate::All, true, what);
     let here = |p: &Path| p.canonicalize().is_ok_and(|p| p == dir);
+    // Ruft das startende Spiel selbst den Updater auf, zählt es nicht: Es wartet auf uns und hat noch keine Mod geladen
+    let parents: Vec<_> = std::iter::successors(sysinfo::get_current_pid().ok(), |p| s.process(*p)?.parent()).take(32).collect();
     s.processes().values().any(|p| {
-        p.name().to_string_lossy().to_lowercase().starts_with("java") && (p.cwd().is_some_and(here) || p.cmd().iter().any(|a| here(Path::new(a))))
+        !parents.contains(&p.pid()) && p.thread_kind().is_none() && p.name().to_string_lossy().to_lowercase().starts_with("java") && (p.cwd().is_some_and(here) || p.cmd().iter().any(|a| here(Path::new(a))))
     })
 }
 

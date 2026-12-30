@@ -1,2 +1,4 @@
 target/
 *.key.json
+app/binaries/
+app/gen/

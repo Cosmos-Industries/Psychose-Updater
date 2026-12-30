@@ -808,7 +808,11 @@ fn app_spieler() {
     let s = a.call("state", json!({})).unwrap();
     assert!(s["pending"].as_array().unwrap().is_empty() && s["job"].is_null());
     let m = launcher(&a, "modrinth");
-    assert!(m["used"] == true && m["command"].as_str().unwrap().contains("before-start --dir"));
+    assert!(m["used"] == true && a.call("mods", json!({})).unwrap().as_array().unwrap().iter().all(|m| m["own"] == false));
+    // Ohne Startbefehl im Launcher übernimmt das die Starthilfe, Prism braucht sie nicht
+    let inst = d.data.join("ModrinthApp/profiles/Psychose");
+    assert!(inst.join(HELPER_FILE).is_file() && Path::new(&text(&inst.join(".psychose/start"))).is_file());
+    assert!(!Path::new(p["dir"].as_str().unwrap()).join(HELPER_FILE).exists());
 
     // Update kommt von selbst, in beiden Launchern, mit Benachrichtigung und Verlauf
     fs::remove_file(w.src("mods/create-1.jar")).unwrap();
@@ -865,7 +869,7 @@ fn app_spieler() {
     // Nicht mehr nutzen
     a.call("drop", json!({"id": launcher(&a, "modrinth")["id"]})).unwrap();
     assert_eq!(launcher(&a, "modrinth")["used"], false);
-    assert!(d.data.join("ModrinthApp/profiles/Psychose/mods/create-2.jar").exists());
+    assert!(inst.join("mods/create-2.jar").exists() && !inst.join(HELPER_FILE).exists());
 }
 
 /// Ein Umzug, der einen Import braucht, geht nach dem Import von selbst weiter.
@@ -958,4 +962,26 @@ fn app_admin() {
     let w2 = World::new("ordner");
     let (b, _) = app(&w2, &w2.dirs());
     b.call("source", json!({"invite": invite})).unwrap();
+}
+
+/// Neustart nur, wenn NeoForge etwas schon geladen hat, das ersetzt wurde.
+#[test]
+fn neustart_nur_wenn_noetig() {
+    let w = World::new("ordner");
+    w.publish("1");
+    w.update().unwrap();
+    fs::remove_file(w.src("mods/create-1.jar")).unwrap();
+    w.jar("create-2.jar", "Create", "2");
+    w.publish("2");
+    let r = w.update().unwrap();
+    let neo = r.versions["neoforge"].clone();
+    assert!(!w.updater().needs_restart(&r, &neo) && w.updater().needs_restart(&r, "20.0"));
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    z.start_file("META-INF/services/net.neoforged.neoforgespi.earlywindow.GraphicsBootstrapper", zip::write::SimpleFileOptions::default()).unwrap();
+    let jar = z.finish().unwrap().into_inner();
+    let path = r.added.iter().find(|p| p.contains("create-2")).unwrap();
+    fs::write(w.dir(path), jar).unwrap();
+    assert!(w.updater().needs_restart(&r, &neo));
+    let r = w.update().unwrap();
+    assert!(r.current && !w.updater().needs_restart(&r, "20.0"));
 }

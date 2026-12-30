@@ -1,5 +1,5 @@
 //! Richtet Psychose in einem Launcher ein und hält danach NeoForge passend zum Pack.
-use crate::{http, launchers::*, location::Location, pack::{Latest, Release, Side}, step::{Progress, Step}, transfer::{Moved, transfer}, update::{Report, Updater, read_json}, util::*};
+use crate::{http, launchers::*, location::Location, pack::{Latest, Release, Side}, step::{Progress, Step}, transfer::{Moved, transfer}, update::{Report, Updater, game_running, read_json}, util::*};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -8,6 +8,10 @@ use std::{collections::BTreeMap, fs, io::{Cursor, Write}, path::{Path, PathBuf},
 pub const NEOFORGE: &str = "https://maven.neoforged.net/releases/net/neoforged/neoforge";
 /// Erkennungsdatei in der Import-Datei. Sie enthält nur eine Zufallsnummer, die der Updater selbst vergeben hat.
 const MARKER: &str = "psychose-updater.json";
+
+/// Kleine NeoForge-Erweiterung, die den Updater startet, bevor die Mods eingelesen werden (Quelltext in `helfer/`)
+const HELPER: &[u8] = include_bytes!("../assets/psychose-start.jar");
+pub const HELPER_FILE: &str = "mods/psychose-start.jar";
 
 /// .psychose/quelle.json: woher diese Instanz ihre Updates bekommt
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -64,6 +68,7 @@ impl Setup<'_> {
 
     fn done(&self, launcher: Kind, dir: PathBuf, data: PathBuf, r: Report) -> Result<Outcome> {
         let i = Install { launcher, dir, data };
+        add_helper(&i, &self.exe)?;
         let mut reg = self.dirs.registry()?;
         reg.pending.retain(|p| p.launcher != launcher);
         if !reg.installs.iter().any(|x| x.dir == i.dir) {
@@ -88,6 +93,7 @@ impl Setup<'_> {
             self.say(format!("{} ist schon eingerichtet", l.kind.name()));
             let r = self.fill(&i.dir)?;
             ensure_loader(&i, &r.versions, self.neoforge, self.dirs, self.progress)?;
+            add_helper(&i, &self.exe)?;
             return Ok(Outcome::Done(i, r));
         }
         match l.kind.how() {
@@ -194,13 +200,43 @@ pub fn imported(l: &Launcher, id: &str) -> Option<PathBuf> {
     l.roots.iter().find_map(|r| find_marker(r, id, if l.kind == Kind::Dawn { 6 } else { 3 }))
 }
 
+/// Sorgt dafür, dass der Updater vor dem Spiel läuft, auch wenn der Launcher keinen Startbefehl kennt.
+/// Prism und MultiMC haben den Startbefehl, der noch früher läuft.
+pub fn add_helper(i: &Install, exe: &Path) -> Result<()> {
+    if i.launcher.how() == How::Instance || game_running(&i.dir) {
+        return Ok(());
+    }
+    let own = i.dir.join(".psychose");
+    // Flatpak sieht nur den eigenen Ordner, deshalb liegt das Programm dort daneben
+    let flatpak = i.dir.components().any(|c| c.as_os_str() == ".var");
+    if flatpak {
+        replace_exe(exe, &own.join("psychose"))?;
+    }
+    let start = if flatpak { "psychose" } else { exe.to_str().context("Ordnername ist kein gültiger Text")? };
+    write_atomic(&own.join("start"), start.as_bytes())?;
+    let jar = i.dir.join(HELPER_FILE);
+    if fs::read(&jar).ok().as_deref() != Some(HELPER) {
+        write_atomic(&jar, HELPER)?;
+    }
+    Ok(())
+}
+
+/// Der Ordner bleibt, bekommt aber keine Updates mehr.
+pub fn rest(dir: &Path, q: Quelle) -> Result<()> {
+    Quelle { paused: true, ..q }.write(dir)?;
+    match fs::remove_file(dir.join(HELPER_FILE)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).context("Starthilfe entfernen"),
+        _ => Ok(()),
+    }
+}
+
 /// Zweiter Teil des Umzugs: Daten kopieren, danach die alte Instanz ruhen lassen.
 pub fn finish_move(dirs: &Dirs, m: &Move, new: &Install, progress: Progress) -> Result<Moved> {
     let quelle = Quelle::read(&m.from)?;
     let moved = transfer(&updater(dirs, &m.from, &quelle.keys), &updater(dirs, &new.dir, &quelle.keys), m.what, progress)?;
     let mut reg = dirs.registry()?;
     if !m.keep {
-        Quelle { paused: true, ..quelle }.write(&m.from)?;
+        rest(&m.from, quelle)?;
         reg.installs.retain(|i| i.dir != m.from);
     }
     // Wer umzieht, will ab jetzt im neuen Launcher spielen
@@ -415,7 +451,8 @@ pub fn install_self(dirs: &Dirs) -> Result<PathBuf> {
 pub fn install_exe(dirs: &Dirs, me: &Path) -> Result<PathBuf> {
     let to = dirs.app.join("bin").join(if cfg!(windows) { "psychose.exe" } else { "psychose" });
     replace_exe(me, &to)?;
-    for i in dirs.registry()?.installs {
+    for i in dirs.registry()?.installs.into_iter().filter(|i| i.dir.is_dir()) {
+        add_helper(&i, &to)?;
         if let Some(copy) = i.dir.parent().map(|p| p.join("psychose")).filter(|p| i.launcher.how() == How::Instance && p.is_file()) {
             replace_exe(me, &copy)?;
         }

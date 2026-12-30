@@ -306,10 +306,9 @@ impl Engine {
         for (n, i) in reg.installs.iter().enumerate() {
             let u = updater(&self.dirs, &i.dir, &[]);
             let st = u.state().ok().flatten();
-            let command = (i.launcher.own_hook()).then(|| format!("\"{}\" before-start --dir \"{}\"", self.exe_path().display(), i.dir.display()));
             list.push(json!({"id": install_id(i), "kind": i.launcher, "name": i.launcher.name(), "how": how(i.launcher), "used": true, "default": n == 0,
                 "dir": i.dir, "found": i.dir.is_dir(), "version": st.as_ref().map(|s| s.version.clone()), "sequence": st.as_ref().map(|s| s.sequence),
-                "skipped": st.as_ref().is_some_and(|s| s.skipped.is_some()), "previous": u.previous(), "command": command,
+                "skipped": st.as_ref().is_some_and(|s| s.skipped.is_some()), "previous": u.previous(),
                 "problem": live.problems.get(&i.dir), "hint": live.hints.get(&i.dir)}));
         }
         for l in self.dirs.detect() {
@@ -538,6 +537,9 @@ impl Engine {
             How::Profile => lines.push("NeoForge installiert und Profil „Psychose“ angelegt".into()),
             _ => {}
         }
+        if i.launcher.how() != How::Instance {
+            lines.push(format!("Starthilfe eingetragen, sie sucht vor jedem Spielstart nach Updates: {HELPER_FILE}"));
+        }
         lines.extend(history::lines(r));
         self.log(i.launcher.name(), &format!("Eingerichtet mit Version {}", r.version), lines, false);
         self.loader(i, r, say)
@@ -682,7 +684,7 @@ impl Engine {
         let n = reg.installs.iter().position(|i| install_id(i) == id).context("Launcher nicht gefunden")?;
         let i = reg.installs.remove(n);
         if let Ok(q) = Quelle::read(&i.dir) {
-            Quelle { paused: true, ..q }.write(&i.dir)?;
+            rest(&i.dir, q)?;
         }
         self.dirs.save(&reg)?;
         self.log(i.launcher.name(), "Wird nicht mehr aktualisiert", vec![format!("Die Dateien liegen weiter in {}", i.dir.display())], false);
@@ -719,7 +721,7 @@ impl Engine {
             for e in fs::read_dir(d.join("mods")).into_iter().flatten().flatten() {
                 let path = format!("mods/{}", e.file_name().to_string_lossy());
                 let on = path.ends_with(".jar");
-                if !(on || path.ends_with(".jar.disabled")) || u.owns(&path) || !e.path().is_file() {
+                if !(on || path.ends_with(".jar.disabled")) || u.owns(&path) || path == HELPER_FILE || !e.path().is_file() {
                     continue;
                 }
                 let one = |f: &str| mod_field(&e.path(), f).into_iter().next().filter(|v| !v.contains("${"));
@@ -734,7 +736,7 @@ impl Engine {
         safe_rel(path)?;
         let i = self.first()?;
         let ok = path.strip_prefix("mods/").is_some_and(|n| !n.contains('/'));
-        if !ok || updater(&self.dirs, &i.dir, &[]).owns(path) {
+        if !ok || path == HELPER_FILE || updater(&self.dirs, &i.dir, &[]).owns(path) {
             bail!("Diese Mod gehört zum Pack");
         }
         if game_running(&i.dir) {

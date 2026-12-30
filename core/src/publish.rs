@@ -358,7 +358,7 @@ pub fn plan(d: &Draft, target: &Target, key: &SigningKey) -> Result<Plan> {
         let e = e?;
         let name = e.file_name().to_str().context("Dateiname ist kein gültiger Text")?.to_string();
         let rule = d.rules.mods.iter().find(|r| matches(&r.pattern, &name)).cloned().unwrap_or_default();
-        if name.to_lowercase().ends_with(".jar") && e.path().is_file() && !rule.ignore {
+        if name.to_lowercase().ends_with(".jar") && e.path().is_file() && !rule.ignore && format!("mods/{name}") != crate::setup::HELPER_FILE {
             (d.progress)(Step::new(format!("Lese {name}")));
             jars.push((digest_file("sha512", &e.path())?, name, rule));
         }

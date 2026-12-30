@@ -49,11 +49,6 @@ impl Kind {
         }
     }
 
-    /// Launcher ohne eingetragenen Startbefehl, in denen der Spieler ihn selbst eintragen kann
-    pub fn own_hook(self) -> bool {
-        matches!(self, Kind::Modrinth | Kind::Norisk | Kind::Atlauncher | Kind::Gdlauncher)
-    }
-
     pub fn how(self) -> How {
         match self {
             Kind::Prism | Kind::Multimc => How::Instance,

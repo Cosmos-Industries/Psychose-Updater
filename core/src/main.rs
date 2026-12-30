@@ -74,6 +74,9 @@ enum Cmd {
     BeforeStart {
         #[arg(long, env = "INST_MC_DIR")]
         dir: PathBuf,
+        /// Aufruf aus dem startenden Spiel, mit der laufenden NeoForge-Version
+        #[arg(long)]
+        in_game: Option<String>,
     },
     /// Alle eingerichteten Launcher aktualisieren, mit --dir nur einen Ordner
     Update {
@@ -203,19 +206,18 @@ fn report(r: &Report) {
 }
 
 /// NeoForge-Version im Launcher nachziehen, wenn die Instanz bekannt ist
-fn after(dirs: &Dirs, dir: &Path, r: &Report) -> Result<()> {
+fn after(dirs: &Dirs, dir: &Path, r: &Report) -> Result<Option<String>> {
     let dir = dir.canonicalize()?;
     let reg = dirs.registry()?;
     let known = reg.installs.iter().find(|i| i.dir.canonicalize().is_ok_and(|d| d == dir));
     let name = known.map_or("Eigener Ordner", |i| i.launcher.name());
     history::add_report(dirs, name, r)?;
-    if let Some(i) = known
-        && let Some(hint) = ensure_loader(i, &r.versions, NEOFORGE, dirs, &show)?
-    {
-        println!("Hinweis: {hint}");
-        history::add(dirs, name, "Hinweis", vec![hint], false)?;
+    let hint = known.map(|i| ensure_loader(i, &r.versions, NEOFORGE, dirs, &show)).transpose()?.flatten();
+    if let Some(h) = &hint {
+        println!("Hinweis: {h}");
+        history::add(dirs, name, "Hinweis", vec![h.clone()], false)?;
     }
-    Ok(())
+    Ok(hint)
 }
 
 fn choose(dirs: &Dirs, kind: Option<Kind>, data: Option<PathBuf>) -> Result<Launcher> {
@@ -233,16 +235,12 @@ fn choose(dirs: &Dirs, kind: Option<Kind>, data: Option<PathBuf>) -> Result<Laun
     }
 }
 
-fn finish(dirs: &Dirs, o: Outcome, exe: &Path) -> Result<()> {
+fn finish(dirs: &Dirs, o: Outcome) -> Result<()> {
     match o {
         Outcome::Done(i, r) => {
             report(&r);
             history::add_report(dirs, i.launcher.name(), &r)?;
             println!("Eingerichtet im {}: {}", i.launcher.name(), i.dir.display());
-            if i.launcher.own_hook() {
-                println!("Für Updates vor jedem Spielstart diesen Befehl in den Einstellungen der Instanz als Startbefehl (Pre-launch) eintragen:");
-                println!("\"{}\" before-start --dir \"{}\"", exe.display(), i.dir.display());
-            }
         }
         Outcome::Import(f) => println!("Importiere diese Datei im Launcher und starte die Einrichtung danach noch einmal:\n{}", f.display()),
     }
@@ -273,7 +271,7 @@ fn run(cli: Cli) -> Result<()> {
                 Some(d) => s.adopt(launcher.unwrap_or(Kind::Andere), &d)?,
                 None => s.run(&choose(dirs, launcher, data)?, Duration::from_secs(wait * 60))?,
             };
-            finish(dirs, out, &s.exe)?;
+            finish(dirs, out)?;
         }
         Cmd::Move { from, to, no_worlds, no_settings, no_mods, no_screenshots, keep, wait } => {
             let reg = dirs.registry()?;
@@ -284,7 +282,7 @@ fn run(cli: Cli) -> Result<()> {
             let new = match s.run(&choose(dirs, Some(to), None)?, Duration::from_secs(wait * 60))? {
                 Outcome::Done(i, _) => i,
                 out => {
-                    finish(dirs, out, &s.exe)?;
+                    finish(dirs, out)?;
                     println!("Danach den Umzug noch einmal starten.");
                     return Ok(());
                 }
@@ -300,12 +298,12 @@ fn run(cli: Cli) -> Result<()> {
             let i = reg.installs.iter().position(|i| i.launcher == launcher).with_context(|| format!("Im {} ist Psychose nicht eingerichtet", launcher.name()))?;
             let i = reg.installs.remove(i);
             if i.dir.is_dir() {
-                Quelle { paused: true, ..Quelle::read(&i.dir)? }.write(&i.dir)?;
+                rest(&i.dir, Quelle::read(&i.dir)?)?;
             }
             dirs.save(&reg)?;
             println!("{} bekommt keine Updates mehr. Die Dateien liegen weiter in {}", launcher.name(), i.dir.display());
         }
-        Cmd::BeforeStart { dir } => {
+        Cmd::BeforeStart { dir, in_game } => {
             // Ein Fehler beim Update darf das Spielen mit der alten Version nicht verhindern
             let q = Quelle::read(&dir)?;
             if q.paused {
@@ -314,7 +312,16 @@ fn run(cli: Cli) -> Result<()> {
             let u = updater(dirs, &dir, &q.keys);
             let res = q.from.parse().and_then(|l| u.update(&l, &BTreeMap::new(), false, &show));
             match res {
-                Ok(r) => after(dirs, &dir, &r)?,
+                Ok(r) => {
+                    let hint = after(dirs, &dir, &r)?;
+                    if let Some(neo) = in_game
+                        && u.needs_restart(&r, &neo)
+                    {
+                        // Die letzte Zeile zeigt die Starthilfe dem Spieler
+                        println!("Version {} ist installiert. {}", r.version, hint.unwrap_or("Bitte starte Minecraft noch einmal.".into()));
+                        std::process::exit(3);
+                    }
+                }
                 Err(e) if u.state()?.is_some() => println!("Kein Update möglich, es startet die installierte Version. Grund: {e:#}"),
                 Err(e) => return Err(e),
             }
@@ -333,7 +340,7 @@ fn run(cli: Cli) -> Result<()> {
                         let q = Quelle::read(&i.dir)?;
                         let r = updater(dirs, &i.dir, &q.keys).update(&q.from.parse()?, &choices, repair, &show)?;
                         report(&r);
-                        after(dirs, &i.dir, &r)
+                        after(dirs, &i.dir, &r).map(drop)
                     };
                     if let Err(e) = one() {
                         failed += 1;

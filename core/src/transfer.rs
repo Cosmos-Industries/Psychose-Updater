@@ -1,5 +1,5 @@
 //! Umzug in einen anderen Launcher. Es wird nur kopiert, die alte Instanz bleibt unverändert liegen.
-use crate::{step::Step, step::Progress, update::{Updater, mod_ids}, util::*};
+use crate::{setup::HELPER_FILE, step::Step, step::Progress, update::{Updater, mod_ids}, util::*};
 use anyhow::{Context, Result, bail};
 use std::{collections::BTreeSet, fs, path::Path};
 
@@ -121,7 +121,7 @@ pub fn transfer(from: &Updater, to: &Updater, what: What, progress: Progress) ->
         for e in fs::read_dir(from.dir.join("mods")).into_iter().flatten() {
             let e = e?;
             let path = format!("mods/{}", e.file_name().to_str().context("Dateiname ist kein gültiger Text")?);
-            if !e.file_type()?.is_file() || state.files.contains_key(&path) {
+            if !e.file_type()?.is_file() || state.files.contains_key(&path) || path == HELPER_FILE {
                 continue;
             }
             if mod_ids(&e.path()).iter().any(|i| there.contains(i)) {
