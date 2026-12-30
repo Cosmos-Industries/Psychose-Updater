@@ -744,9 +744,11 @@ fn laufendes_minecraft_wird_nicht_angefasst() {
     let w = World::new("ordner");
     w.publish("1");
     let java = w.tmp.path().join("java");
-    fs::copy("/bin/sleep", &java).unwrap();
-    let mut c = std::process::Command::new(&java).arg("30").current_dir(w.dir("")).spawn().unwrap();
+    // bash wartet auf eine Eingabe. Kopien von sleep starten je nach coreutils nicht unter fremdem Namen.
+    fs::copy("/bin/bash", &java).unwrap();
+    let mut c = std::process::Command::new(&java).args(["-c", "read x"]).stdin(std::process::Stdio::piped()).current_dir(w.dir("")).spawn().unwrap();
     std::thread::sleep(Duration::from_millis(200));
+    assert!(c.try_wait().unwrap().is_none(), "Testprogramm läuft nicht");
     let e = w.update();
     c.kill().unwrap();
     c.wait().unwrap();
