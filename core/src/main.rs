@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use psychose::{launchers::*, location::Location, pack::Side, publish::*, serve::Host, setup::*, sign, step::Step, transfer::{What, transfer}, update::{Report, Updater}};
+use psychose::{history, launchers::*, location::Location, pack::Side, publish::*, serve::Host, setup::*, sign, step::Step, transfer::What, update::{Report, Updater}};
 use std::{collections::BTreeMap, io::{IsTerminal, Write}, path::{Path, PathBuf}, sync::Mutex, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 /// Psychose Updater
@@ -196,11 +196,7 @@ fn report(r: &Report) {
         return;
     }
     println!("Version {} ist installiert", r.version);
-    for (title, list) in [("Neu", &r.added), ("Ersetzt", &r.replaced), ("Entfernt", &r.removed), ("Deine Änderung bleibt", &r.kept), ("Gesichert in .psychose/konflikte", &r.conflicts), ("Achtung, doppelte Mod", &r.duplicates)] {
-        for x in list {
-            println!("{title}: {x}");
-        }
-    }
+    history::lines(r).iter().for_each(|l| println!("{l}"));
     if let Some(v) = r.versions.get("neoforge") {
         println!("Braucht NeoForge {v}");
     }
@@ -209,10 +205,15 @@ fn report(r: &Report) {
 /// NeoForge-Version im Launcher nachziehen, wenn die Instanz bekannt ist
 fn after(dirs: &Dirs, dir: &Path, r: &Report) -> Result<()> {
     let dir = dir.canonicalize()?;
-    if let Some(i) = dirs.registry()?.installs.iter().find(|i| i.dir.canonicalize().is_ok_and(|d| d == dir))
+    let reg = dirs.registry()?;
+    let known = reg.installs.iter().find(|i| i.dir.canonicalize().is_ok_and(|d| d == dir));
+    let name = known.map_or("Eigener Ordner", |i| i.launcher.name());
+    history::add_report(dirs, name, r)?;
+    if let Some(i) = known
         && let Some(hint) = ensure_loader(i, &r.versions, NEOFORGE, dirs, &show)?
     {
         println!("Hinweis: {hint}");
+        history::add(dirs, name, "Hinweis", vec![hint], false)?;
     }
     Ok(())
 }
@@ -232,10 +233,11 @@ fn choose(dirs: &Dirs, kind: Option<Kind>, data: Option<PathBuf>) -> Result<Laun
     }
 }
 
-fn finish(o: Outcome, exe: &Path) {
+fn finish(dirs: &Dirs, o: Outcome, exe: &Path) -> Result<()> {
     match o {
         Outcome::Done(i, r) => {
             report(&r);
+            history::add_report(dirs, i.launcher.name(), &r)?;
             println!("Eingerichtet im {}: {}", i.launcher.name(), i.dir.display());
             if i.launcher.own_hook() {
                 println!("Für Updates vor jedem Spielstart diesen Befehl in den Einstellungen der Instanz als Startbefehl (Pre-launch) eintragen:");
@@ -244,6 +246,7 @@ fn finish(o: Outcome, exe: &Path) {
         }
         Outcome::Import(f) => println!("Importiere diese Datei im Launcher und starte die Einrichtung danach noch einmal:\n{}", f.display()),
     }
+    Ok(())
 }
 
 fn run(cli: Cli) -> Result<()> {
@@ -270,32 +273,26 @@ fn run(cli: Cli) -> Result<()> {
                 Some(d) => s.adopt(launcher.unwrap_or(Kind::Andere), &d)?,
                 None => s.run(&choose(dirs, launcher, data)?, Duration::from_secs(wait * 60))?,
             };
-            finish(out, &s.exe);
+            finish(dirs, out, &s.exe)?;
         }
         Cmd::Move { from, to, no_worlds, no_settings, no_mods, no_screenshots, keep, wait } => {
             let reg = dirs.registry()?;
             let old = reg.installs.iter().find(|i| i.launcher == from).with_context(|| format!("Im {} ist Psychose nicht eingerichtet", from.name()))?.clone();
-            let mut quelle = Quelle::read(&old.dir)?;
+            let quelle = Quelle::read(&old.dir)?;
             let a = updater(dirs, &old.dir, &quelle.keys);
-            let s = Setup { dirs, quelle: Quelle { paused: false, ..quelle.clone() }, choices: a.choices()?, progress: &show, neoforge: NEOFORGE, exe: install_self(dirs)? };
+            let s = Setup { dirs, quelle: Quelle { paused: false, ..quelle }, choices: a.choices()?, progress: &show, neoforge: NEOFORGE, exe: install_self(dirs)? };
             let new = match s.run(&choose(dirs, Some(to), None)?, Duration::from_secs(wait * 60))? {
                 Outcome::Done(i, _) => i,
                 out => {
-                    finish(out, &s.exe);
+                    finish(dirs, out, &s.exe)?;
                     println!("Danach den Umzug noch einmal starten.");
                     return Ok(());
                 }
             };
             let what = What { worlds: !no_worlds, settings: !no_settings, mods: !no_mods, screenshots: !no_screenshots };
-            let m = transfer(&a, &updater(dirs, &new.dir, &quelle.keys), what, &show)?;
+            let m = finish_move(dirs, &Move { from: old.dir.clone(), what, keep }, &new, &show)?;
             m.skipped.iter().for_each(|x| println!("Gibt es dort schon, nicht überschrieben: {x}"));
-            if !keep {
-                quelle.paused = true;
-                quelle.write(&old.dir)?;
-                let mut reg = dirs.registry()?;
-                reg.installs.retain(|i| i.dir != old.dir);
-                dirs.save(&reg)?;
-            }
+            history::add(dirs, to.name(), format!("Umgezogen von {}", from.name()), vec![format!("{} Dateien kopiert, die alte Instanz bleibt liegen", m.copied)], false)?;
             println!("Umgezogen nach {}. Die alte Instanz liegt noch in {}", to.name(), old.dir.display());
         }
         Cmd::Drop { launcher } => {
@@ -385,7 +382,7 @@ fn run(cli: Cli) -> Result<()> {
             let mut target = Target::new(&to, folder, std::env::var("PSYCHOSE_TOKEN").ok())?;
             target.connect()?;
             let time = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-            let p = plan(&Draft { source: &source, rules: &rules, public: &to, version: &version, notes: &notes, modrinth: MODRINTH, time }, &target, &key)?;
+            let p = plan(&Draft { source: &source, rules: &rules, public: &to, version: &version, notes: &notes, modrinth: MODRINTH, time, progress: &show }, &target, &key)?;
             p.changes.iter().for_each(|c| println!("{c}"));
             p.warnings.iter().for_each(|w| println!("Achtung: {w}"));
             let mb = p.files.iter().map(|f| f.1.len()).sum::<usize>() as f64 / 1048576.0;
@@ -402,7 +399,7 @@ fn run(cli: Cli) -> Result<()> {
                     bail!("Abgebrochen, es wurde nichts veröffentlicht");
                 }
             }
-            target.upload(&p.files, &sign::seal(&p.latest, &key)?, &format!("Version {version}"))?;
+            target.upload(&p.files, &sign::seal(&p.latest, &key)?, &format!("Version {version}"), &show)?;
             println!("Version {version} ist veröffentlicht");
         }
         Cmd::Serve { dir, listen, keys } => {

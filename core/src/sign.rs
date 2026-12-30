@@ -5,6 +5,7 @@ use base64::{Engine, prelude::BASE64_STANDARD as B64};
 use chacha20poly1305::{ChaCha20Poly1305, KeyInit, aead::Aead};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
+use sha2::Digest;
 use std::path::Path;
 
 #[derive(Serialize, Deserialize)]
@@ -45,6 +46,10 @@ pub fn public(k: &SigningKey) -> String {
     B64.encode(k.verifying_key().to_bytes())
 }
 
+pub fn valid_public(k: &str) -> bool {
+    arr(k).is_ok_and(|b| VerifyingKey::from_bytes(&b).is_ok())
+}
+
 /// Erzeugt einen Schlüssel und liefert den öffentlichen Teil für die Spieler-App.
 pub fn generate(file: &Path, code: &str) -> Result<String> {
     if code.chars().count() < 8 {
@@ -70,6 +75,29 @@ pub fn unlock(file: &Path, code: &str) -> Result<SigningKey> {
         .decrypt(&arr::<12>(&f.nonce)?.into(), &B64.decode(&f.secret)?[..])
         .map_err(|_| anyhow!("Der Code stimmt nicht"))?;
     Ok(SigningKey::from_bytes(&seed.try_into().map_err(|_| anyhow!("Admin-Schlüssel ist beschädigt"))?))
+}
+
+/// Verschlüsselt einen Zugang mit dem entsperrten Admin-Schlüssel.
+pub fn hide(k: &SigningKey, text: &str) -> Result<String> {
+    let nonce = random::<12>()?;
+    let mut out = nonce.to_vec();
+    out.extend(own_cipher(k).encrypt(&nonce.into(), text.as_bytes()).map_err(|_| anyhow::anyhow!("Zugang verschlüsseln"))?);
+    Ok(B64.encode(out))
+}
+
+pub fn reveal(k: &SigningKey, text: &str) -> Result<String> {
+    let raw = B64.decode(text.trim())?;
+    let (n, c) = raw.split_at_checked(12).context("Gespeicherter Zugang ist beschädigt")?;
+    let n: [u8; 12] = n.try_into()?;
+    Ok(String::from_utf8(own_cipher(k).decrypt(&n.into(), c).map_err(|_| anyhow::anyhow!("Der gespeicherte Zugang gehört zu einem anderen Schlüssel"))?)?)
+}
+
+fn own_cipher(k: &SigningKey) -> ChaCha20Poly1305 {
+    let mut h = sha2::Sha256::new();
+    h.update(b"psychose zugang");
+    h.update(k.to_bytes());
+    let key: [u8; 32] = h.finalize().into();
+    ChaCha20Poly1305::new(&key.into())
 }
 
 pub fn seal(l: &Latest, k: &SigningKey) -> Result<Vec<u8>> {

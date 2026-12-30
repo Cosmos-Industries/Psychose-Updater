@@ -3,7 +3,7 @@ use crate::{step::Step, step::Progress, update::{Updater, mod_ids}, util::*};
 use anyhow::{Context, Result, bail};
 use std::{collections::BTreeSet, fs, path::Path};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct What {
     pub worlds: bool,
     /// Tasten, Grafik, Serverliste, geänderte Configs, Ressourcenpakete und Shader

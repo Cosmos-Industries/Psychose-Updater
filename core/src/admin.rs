@@ -1,0 +1,408 @@
+//! Admin-Bereich der App: Schlüssel entsperren, Instanz vergleichen, veröffentlichen.
+use crate::{engine::{Engine, parse_invite}, history, launchers::*, location::Location, pack::Change, publish::*, sign, step::Step, update::read_json, util::*};
+use anyhow::{Context, Result, bail};
+use ed25519_dalek::SigningKey;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::{collections::BTreeSet, fs, path::{Path, PathBuf}, time::{Duration, Instant, UNIX_EPOCH}};
+
+#[derive(Default)]
+pub struct Admin {
+    key: Option<SigningKey>,
+    wrong: u32,
+    blocked: Option<Instant>,
+    /// Änderungen, die der Admin zuletzt gesehen hat
+    seen: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Conf {
+    source: Option<PathBuf>,
+    /// Adresse, von der die Spieler laden
+    to: String,
+    /// statt hochzuladen in diesen Ordner schreiben
+    folder: Option<PathBuf>,
+}
+
+fn args<T: DeserializeOwned>(v: Value) -> Result<T> {
+    serde_json::from_value(v).context("Ungültige Eingabe")
+}
+
+/// Nächste Versionsnummer: 4.2 → 4.3
+fn bump(v: Option<&str>) -> String {
+    let Some(v) = v else { return "1.0".into() };
+    let cut = v.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    match v[cut..].parse::<u64>() {
+        Ok(n) => format!("{}{}", &v[..cut], n + 1),
+        Err(_) => format!("{v}.1"),
+    }
+}
+
+/// Muster, das auch die nächste Version derselben Mod trifft: `mod-1.2.jar` → `mod-*.jar`
+fn pattern(file: &str) -> String {
+    match file.find(|c: char| c.is_ascii_digit()) {
+        Some(n) if n >= 4 && file[..n].ends_with(['-', '_', ' ', '+']) => format!("{}*.jar", &file[..n]),
+        _ => file.into(),
+    }
+}
+
+/// Minecraft- und NeoForge-Version aus den Dateien des Launchers
+fn versions_of(dir: &Path) -> Option<(String, String)> {
+    let text = |v: &Value| v.as_str().map(String::from);
+    if let Ok(Some(v)) = read_json::<Value>(&dir.parent()?.join("mmc-pack.json")) {
+        let get = |uid: &str| v["components"].as_array()?.iter().find(|c| c["uid"] == uid).and_then(|c| text(&c["version"]));
+        return Some((get("net.minecraft")?, get("net.neoforged")?));
+    }
+    let v: Value = read_json(&dir.join("minecraftinstance.json")).ok()??;
+    let neo = v["baseModLoader"]["name"].as_str()?.strip_prefix("neoforge-")?.to_string();
+    Some((text(&v["gameVersion"]).or_else(|| text(&v["baseModLoader"]["minecraftVersion"]))?, neo))
+}
+
+/// Instanzen mit Mods in allen gefundenen Launchern, zuletzt geänderte zuerst
+fn sources(dirs: &Dirs) -> Vec<Value> {
+    let mut out = Vec::new();
+    for l in dirs.detect() {
+        let mut places: Vec<PathBuf> = l.roots.iter().filter_map(|r| fs::read_dir(r).ok()).flatten().flatten().map(|e| e.path()).collect();
+        if l.kind == Kind::Minecraft {
+            places.push(l.data.clone());
+        }
+        for p in places {
+            let Some(dir) = ["minecraft", ".minecraft", "instance", ""].iter().map(|s| if s.is_empty() { p.clone() } else { p.join(s) }).find(|d| d.join("mods").is_dir()) else { continue };
+            let jars = fs::read_dir(dir.join("mods")).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "jar")).count();
+            let time = fs::metadata(dir.join("mods")).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+            if jars > 0 {
+                out.push((time, json!({"name": p.file_name().unwrap_or_default().to_string_lossy(), "launcher": l.kind.name(), "dir": dir, "mods": jars})));
+            }
+        }
+    }
+    out.sort_by_key(|x| std::cmp::Reverse(x.0));
+    out.into_iter().map(|x| x.1).collect()
+}
+
+impl Engine {
+    fn admin_dir(&self) -> PathBuf {
+        self.dirs.app.join("admin")
+    }
+    fn key_file(&self) -> PathBuf {
+        self.admin_dir().join("admin.key.json")
+    }
+    fn conf(&self) -> Result<Conf> {
+        Ok(read_json(&self.admin_dir().join("veroeffentlichen.json"))?.unwrap_or_default())
+    }
+    fn save_conf(&self, c: &Conf) -> Result<()> {
+        write_atomic(&self.admin_dir().join("veroeffentlichen.json"), &serde_json::to_vec_pretty(c)?)
+    }
+
+    fn rules(&self) -> Result<Rules> {
+        match fs::read_to_string(self.admin_dir().join("pack-regeln.toml")) {
+            Ok(t) => toml::from_str(&t).context("pack-regeln.toml ist ungültig"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let v = |k: &str| self.pack().and_then(|p| p.versions.get(k).cloned());
+                Ok(Rules {
+                    name: "Psychose".into(),
+                    minecraft: v("minecraft").unwrap_or_else(|| "1.21.1".into()),
+                    neoforge: v("neoforge").unwrap_or_default(),
+                    include: vec!["config".into()],
+                    exclude: vec!["*.bak".into(), "*.log".into()],
+                    ..Default::default()
+                })
+            }
+            Err(e) => Err(e).context("pack-regeln.toml lesen"),
+        }
+    }
+    fn save_rules(&self, r: &Rules) -> Result<()> {
+        write_atomic(&self.admin_dir().join("pack-regeln.toml"), toml::to_string_pretty(r)?.as_bytes())
+    }
+
+    fn admin(&self) -> std::sync::MutexGuard<'_, Admin> {
+        self.admin.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn key(&self) -> Result<SigningKey> {
+        self.admin().key.clone().context("Der Admin-Bereich ist gesperrt")
+    }
+
+    fn token(&self) -> Result<Option<String>> {
+        match fs::read_to_string(self.admin_dir().join("zugang.txt")) {
+            Ok(t) => sign::reveal(&self.key()?, &t).map(Some),
+            Err(_) => Ok(None),
+        }
+    }
+
+    fn unlock(&self, code: &str) -> Result<Value> {
+        if !self.key_file().is_file() {
+            return Ok(json!({"missing": true}));
+        }
+        if self.admin().blocked.is_some_and(|t| t > Instant::now()) {
+            bail!("Zu viele Versuche. Warte einen Moment.");
+        }
+        match sign::unlock(&self.key_file(), code) {
+            Ok(k) => *self.admin() = Admin { key: Some(k), ..Default::default() },
+            Err(e) => {
+                let mut a = self.admin();
+                a.wrong += 1;
+                if a.wrong.is_multiple_of(3) {
+                    a.blocked = Some(Instant::now() + Duration::from_secs(10 * u64::from(a.wrong / 3)));
+                }
+                return Err(e);
+            }
+        }
+        Ok(json!({}))
+    }
+
+    pub(crate) fn admin_call(&self, name: &str, v: Value) -> Result<Value> {
+        #[derive(Deserialize)]
+        struct Code {
+            code: String,
+            file: Option<PathBuf>,
+        }
+        if name == "unlock" {
+            return self.unlock(&args::<Code>(v)?.code);
+        }
+        if name == "create" || name == "import" {
+            let c: Code = args(v)?;
+            let to = self.key_file();
+            fs::create_dir_all(self.admin_dir())?;
+            if to.exists() {
+                bail!("Auf diesem Gerät gibt es schon einen Admin-Schlüssel");
+            }
+            if name == "create" {
+                sign::generate(&to, &c.code)?;
+            } else {
+                let from = c.file.context("Datei fehlt")?;
+                sign::unlock(&from, &c.code)?; // nur übernehmen, wenn der Code passt
+                write_atomic(&to, &fs::read(from)?)?;
+            }
+            self.log_admin(if name == "create" { "Admin-Schlüssel angelegt" } else { "Admin-Schlüssel übernommen" }, vec![to.display().to_string()]);
+            return self.unlock(&c.code);
+        }
+        let key = self.key()?;
+        match name {
+            "lock" => {
+                *self.admin() = Admin::default();
+                Ok(Value::Null)
+            }
+            "status" => self.admin_status(&key),
+            "config" => self.admin_config(&key, v),
+            "compare" => self.compare(&key),
+            "rule" => self.admin_rule(v),
+            "category" => {
+                #[derive(Deserialize)]
+                struct A {
+                    path: String,
+                    category: String,
+                }
+                let a: A = args(v)?;
+                let file = a.path.strip_prefix("mods/").context("Das ist keine Mod")?;
+                self.edit_rule(file, |r| r.category = Some(a.category.clone()))
+            }
+            "add" => {
+                #[derive(Deserialize)]
+                struct A {
+                    files: Vec<PathBuf>,
+                }
+                let to = self.conf()?.source.context("Es ist noch keine Instanz ausgewählt")?;
+                self.add_mods(&args::<A>(v)?.files, &to)
+            }
+            "publish" => self.publish(&key, v),
+            _ => bail!("Unbekannter Befehl admin_{name}"),
+        }
+    }
+
+    fn log_admin(&self, title: &str, lines: Vec<String>) {
+        let _ = history::add(&self.dirs, "Admin", title, lines, false);
+    }
+
+    fn admin_status(&self, key: &SigningKey) -> Result<Value> {
+        let (mut c, mut r) = (self.conf()?, self.rules()?);
+        let list = sources(&self.dirs);
+        // Quelle und Adresse selbst finden, solange der Admin nichts anderes gewählt hat
+        if c.source.is_none() {
+            c.source = list.first().and_then(|s| s["dir"].as_str()).map(PathBuf::from);
+        }
+        if c.to.is_empty() {
+            c.to = self.quelle().map(|q| q.from).unwrap_or_default();
+        }
+        self.save_conf(&c)?;
+        if let Some((mc, neo)) = c.source.as_deref().and_then(versions_of)
+            && (&r.minecraft, &r.neoforge) != (&mc, &neo)
+        {
+            (r.minecraft, r.neoforge) = (mc, neo);
+            self.save_rules(&r)?;
+        }
+        let public = sign::public(key);
+        let mut keys: BTreeSet<String> = r.admins.iter().cloned().collect();
+        keys.insert(public.clone());
+        let invite = (!c.to.is_empty()).then(|| Engine::invite(&c.to, &keys));
+        let server = (!c.to.is_empty()).then(|| format!("psychose update --side server --dir /pfad/zum/server --from {} --key {}", c.to, keys.iter().cloned().collect::<Vec<_>>().join(",")));
+        Ok(json!({"public": public, "source": c.source, "to": c.to, "folder": c.folder, "token": self.token()?.is_some(), "sources": list,
+            "minecraft": r.minecraft, "neoforge": r.neoforge, "include": r.include, "exclude": r.exclude, "invite": invite, "server": server,
+            "key_file": self.key_file(), "rules_file": self.admin_dir().join("pack-regeln.toml")}))
+    }
+
+    fn admin_config(&self, key: &SigningKey, v: Value) -> Result<Value> {
+        #[derive(Deserialize)]
+        struct A {
+            source: Option<PathBuf>,
+            to: Option<String>,
+            folder: Option<String>,
+            token: Option<String>,
+            minecraft: Option<String>,
+            neoforge: Option<String>,
+            include: Option<Vec<String>>,
+            exclude: Option<Vec<String>>,
+        }
+        let a: A = args(v)?;
+        let (mut c, mut r) = (self.conf()?, self.rules()?);
+        if let Some(s) = a.source {
+            let dir = [s.clone(), s.join("minecraft"), s.join(".minecraft"), s.join("instance")].into_iter().find(|d| d.join("mods").is_dir()).context("In diesem Ordner gibt es keinen Ordner mods")?;
+            c.source = Some(dir);
+        }
+        if let Some(t) = a.to {
+            let t = t.trim().trim_end_matches('/').to_string();
+            t.parse::<Location>()?;
+            if t != c.to {
+                // Ein Zugang gilt nur für den Ort, für den er eingegeben wurde
+                let _ = fs::remove_file(self.admin_dir().join("zugang.txt"));
+            }
+            c.to = t;
+        }
+        if let Some(f) = a.folder {
+            c.folder = (!f.is_empty()).then(|| PathBuf::from(f));
+        }
+        r.minecraft = a.minecraft.unwrap_or(r.minecraft);
+        r.neoforge = a.neoforge.unwrap_or(r.neoforge);
+        r.include = a.include.unwrap_or(r.include);
+        r.exclude = a.exclude.unwrap_or(r.exclude);
+        self.save_conf(&c)?;
+        self.save_rules(&r)?;
+        if let Some(t) = a.token.filter(|t| !t.trim().is_empty()) {
+            write_atomic(&self.admin_dir().join("zugang.txt"), sign::hide(key, t.trim())?.as_bytes())?;
+        }
+        self.admin().seen = None;
+        Ok(Value::Null)
+    }
+
+    fn edit_rule(&self, file: &str, f: impl FnOnce(&mut ModRule)) -> Result<Value> {
+        let mut r = self.rules()?;
+        match r.mods.iter_mut().find(|m| matches(&m.pattern, file)) {
+            Some(m) => f(m),
+            None => {
+                let mut m = ModRule { pattern: pattern(file), ..Default::default() };
+                f(&mut m);
+                r.mods.push(m);
+            }
+        }
+        self.save_rules(&r)?;
+        Ok(Value::Null)
+    }
+
+    /// Entscheidung zu einer Mod, die es bei Modrinth nicht gibt
+    fn admin_rule(&self, v: Value) -> Result<Value> {
+        #[derive(Deserialize)]
+        struct A {
+            file: String,
+            action: String,
+            #[serde(default)]
+            url: String,
+        }
+        let a: A = args(v)?;
+        match a.action.as_str() {
+            "ignore" => self.edit_rule(&a.file, |r| (r.ignore, r.host, r.url) = (true, false, None)),
+            "host" => self.edit_rule(&a.file, |r| (r.ignore, r.host, r.url) = (false, true, None)),
+            "url" => {
+                crate::http::check_url(&a.url)?;
+                // Der Link gilt nur für genau diese Datei
+                let mut r = self.rules()?;
+                r.mods.insert(0, ModRule { pattern: a.file, url: Some(a.url), ..Default::default() });
+                self.save_rules(&r)?;
+                Ok(Value::Null)
+            }
+            _ => bail!("Unbekannte Entscheidung"),
+        }
+    }
+
+    fn draft<T>(&self, key: &SigningKey, version: &str, notes: &str, say: &(dyn Fn(Step) + Sync), f: impl FnOnce(Plan, &Target) -> Result<T>) -> Result<T> {
+        let (c, rules) = (self.conf()?, self.rules()?);
+        let source = c.source.context("Bitte zuerst die Instanz mit dem Modpack auswählen")?;
+        if c.to.is_empty() {
+            bail!("Bitte zuerst eintragen, wo das Modpack liegen soll");
+        }
+        if rules.neoforge.is_empty() {
+            bail!("Bitte die NeoForge-Version eintragen, sie ließ sich nicht erkennen");
+        }
+        let to: Location = c.to.parse()?;
+        let mut target = Target::new(&to, c.folder, self.token()?).map_err(|_| anyhow::anyhow!("Zum Hochladen fehlt noch der Zugang"))?;
+        say(Step::new("Verbinde mit dem Speicherort"));
+        target.connect()?;
+        let d = Draft { source: &source, rules: &rules, public: &to, version, notes, modrinth: &self.modrinth, time: history::now(), progress: say };
+        f(plan(&d, &target, key)?, &target)
+    }
+
+    fn compare(&self, key: &SigningKey) -> Result<Value> {
+        self.admin().seen = None;
+        let probe = format!("vergleich-{}", random_hex(4)?);
+        let res = self.job("Instanz wird verglichen", |say| {
+            self.draft(key, &probe, "", say, |p, _| {
+                let seen: Vec<String> = p.changes.iter().map(Change::to_string).collect();
+                let bytes: usize = p.files.iter().map(|f| f.1.len()).sum();
+                let out = json!({"previous": p.previous, "next": bump(p.previous.as_deref()), "changes": p.changes, "warnings": p.warnings, "files": p.files.len(), "bytes": bytes});
+                self.admin().seen = Some(seen);
+                Ok(out)
+            })
+        });
+        match res {
+            Err(e) => match e.downcast_ref::<Stop>() {
+                Some(Stop::Unknown(l)) => Ok(json!({"unknown": l})),
+                Some(Stop::Unchanged) => Ok(json!({"unchanged": true})),
+                None => Err(e),
+            },
+            ok => ok,
+        }
+    }
+
+    fn publish(&self, key: &SigningKey, v: Value) -> Result<Value> {
+        #[derive(Deserialize)]
+        struct A {
+            version: String,
+            notes: String,
+        }
+        let a: A = args(v)?;
+        let version = a.version.trim();
+        let seen = self.admin().seen.clone().context("Bitte zuerst vergleichen")?;
+        let changes = self.job(&format!("Version {version} wird veröffentlicht"), |say| {
+            self.draft(key, version, a.notes.trim(), say, |p, target| {
+                let now: Vec<String> = p.changes.iter().map(Change::to_string).collect();
+                if now != seen {
+                    bail!("Der Ordner hat sich seit dem Vergleich geändert. Bitte sieh dir die Änderungen noch einmal an.");
+                }
+                target.upload(&p.files, &sign::seal(&p.latest, key)?, &format!("Version {version}"), say)?;
+                Ok(now)
+            })
+        })?;
+        self.admin().seen = None;
+        self.log_admin(&format!("Version {version} veröffentlicht"), changes);
+        // Der Admin spielt selbst mit, also gleich verbinden
+        if self.quelle().is_none() {
+            let invite = self.admin_status(key)?["invite"].as_str().unwrap_or("").to_string();
+            self.connect(&parse_invite(&invite)?)?;
+        }
+        Ok(json!({"version": version}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nummern_und_muster() {
+        for (a, b) in [("4.2", "4.3"), ("4.9", "4.10"), ("1.0-beta", "1.0-beta.1"), ("7", "8")] {
+            assert_eq!(bump(Some(a)), b);
+        }
+        assert_eq!(bump(None), "1.0");
+        assert_eq!(pattern("andere-mod-1.2.jar"), "andere-mod-*.jar");
+        assert_eq!(pattern("x1.jar"), "x1.jar");
+        assert_eq!(pattern("mod.jar"), "mod.jar");
+    }
+}

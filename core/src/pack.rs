@@ -159,6 +159,9 @@ pub struct Meta {
     /// Configs, die auf dem Server auch geänderte Dateien ersetzen
     #[serde(default)]
     pub force: BTreeSet<String>,
+    /// Minecraft- und NeoForge-Version, für den Changelog
+    #[serde(default)]
+    pub versions: BTreeMap<String, String>,
     /// Prüfsummen der mitgelieferten Dateien, für den Vergleich mit der nächsten Version
     #[serde(default)]
     pub files: BTreeMap<String, String>,

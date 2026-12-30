@@ -203,6 +203,18 @@ pub struct Install {
 pub struct Pending {
     pub launcher: Kind,
     pub id: String,
+    /// Umzug, der nach dem Import von selbst weitergeht
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub then: Option<Move>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Move {
+    /// alter Spielordner
+    pub from: PathBuf,
+    pub what: crate::transfer::What,
+    /// alte Instanz weiter aktualisieren
+    pub keep: bool,
 }
 
 /// Der erste Eintrag ist der Standard für „Spielen“.

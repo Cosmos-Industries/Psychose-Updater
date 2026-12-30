@@ -1,5 +1,5 @@
 //! Richtet Psychose in einem Launcher ein und hält danach NeoForge passend zum Pack.
-use crate::{http, launchers::*, location::Location, pack::{Latest, Release, Side}, step::{Progress, Step}, update::{Report, Updater, read_json}, util::*};
+use crate::{http, launchers::*, location::Location, pack::{Latest, Release, Side}, step::{Progress, Step}, transfer::{Moved, transfer}, update::{Report, Updater, read_json}, util::*};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -141,15 +141,22 @@ impl Setup<'_> {
         self.done(l.kind, dir, l.data.clone(), r)
     }
 
+    /// Füllt die Instanz, die der Launcher beim Import angelegt hat.
+    pub fn complete(&self, l: &Launcher, dir: PathBuf) -> Result<Outcome> {
+        self.say(format!("Import in {} gefunden", l.kind.name()));
+        let r = self.fill(&dir)?;
+        self.done(l.kind, dir, l.data.clone(), r)
+    }
+
     /// Kleine Import-Datei mit Minecraft- und NeoForge-Version. Die Mods lädt danach der Updater.
     fn import(&self, l: &Launcher, wait: Duration) -> Result<Outcome> {
         let mut reg = self.dirs.registry()?;
         let zip = l.kind.how() == How::Zip;
-        let file = self.dirs.app.join("import").join(if zip { "Psychose-CurseForge.zip" } else { "Psychose.mrpack" });
+        let file = import_path(self.dirs, l.kind);
         let id = match reg.pending.iter().find(|p| p.launcher == l.kind) {
             Some(p) => p.id.clone(),
             None => {
-                let p = Pending { launcher: l.kind, id: random_hex(16)? };
+                let p = Pending { launcher: l.kind, id: random_hex(16)?, then: None };
                 reg.pending.push(p.clone());
                 self.dirs.save(&reg)?;
                 p.id
@@ -158,10 +165,8 @@ impl Setup<'_> {
         let until = Instant::now() + wait;
         let mut told = false;
         loop {
-            if let Some(dir) = l.roots.iter().find_map(|r| find_marker(r, &id, if l.kind == Kind::Dawn { 6 } else { 3 })) {
-                self.say(format!("Import in {} gefunden", l.kind.name()));
-                let r = self.fill(&dir)?;
-                return self.done(l.kind, dir, l.data.clone(), r);
+            if let Some(dir) = imported(l, &id) {
+                return self.complete(l, dir);
             }
             if !told {
                 self.say("Erstelle Import-Datei");
@@ -177,6 +182,34 @@ impl Setup<'_> {
             std::thread::sleep(Duration::from_secs(2));
         }
     }
+}
+
+pub fn import_path(dirs: &Dirs, k: Kind) -> PathBuf {
+    let id = serde_json::to_value(k).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+    dirs.app.join("import").join(format!("Psychose-{id}.{}", if k.how() == How::Zip { "zip" } else { "mrpack" }))
+}
+
+/// Sucht die Instanz, die aus der Import-Datei mit dieser Nummer entstanden ist.
+pub fn imported(l: &Launcher, id: &str) -> Option<PathBuf> {
+    l.roots.iter().find_map(|r| find_marker(r, id, if l.kind == Kind::Dawn { 6 } else { 3 }))
+}
+
+/// Zweiter Teil des Umzugs: Daten kopieren, danach die alte Instanz ruhen lassen.
+pub fn finish_move(dirs: &Dirs, m: &Move, new: &Install, progress: Progress) -> Result<Moved> {
+    let quelle = Quelle::read(&m.from)?;
+    let moved = transfer(&updater(dirs, &m.from, &quelle.keys), &updater(dirs, &new.dir, &quelle.keys), m.what, progress)?;
+    let mut reg = dirs.registry()?;
+    if !m.keep {
+        Quelle { paused: true, ..quelle }.write(&m.from)?;
+        reg.installs.retain(|i| i.dir != m.from);
+    }
+    // Wer umzieht, will ab jetzt im neuen Launcher spielen
+    if let Some(n) = reg.installs.iter().position(|i| i.dir == new.dir) {
+        let i = reg.installs.remove(n);
+        reg.installs.insert(0, i);
+    }
+    dirs.save(&reg)?;
+    Ok(moved)
 }
 
 fn find_marker(dir: &Path, id: &str, depth: u32) -> Option<PathBuf> {
@@ -375,21 +408,35 @@ fn launcher_running(k: Kind) -> bool {
 
 /// Legt das Programm an einen festen Platz, damit der Startbefehl auch nach dem Aufräumen der Downloads funktioniert.
 pub fn install_self(dirs: &Dirs) -> Result<PathBuf> {
-    let me = std::env::current_exe()?;
+    install_exe(dirs, &std::env::current_exe()?)
+}
+
+/// Wie `install_self` für das Befehlszeilenprogramm, das neben der App liegt. Erneuert auch die Kopien in Flatpak-Instanzen.
+pub fn install_exe(dirs: &Dirs, me: &Path) -> Result<PathBuf> {
     let to = dirs.app.join("bin").join(if cfg!(windows) { "psychose.exe" } else { "psychose" });
-    if to.is_file() && (me == to || digest_file("sha256", &to)? == digest_file("sha256", &me)?) {
-        return Ok(to);
+    replace_exe(me, &to)?;
+    for i in dirs.registry()?.installs {
+        if let Some(copy) = i.dir.parent().map(|p| p.join("psychose")).filter(|p| i.launcher.how() == How::Instance && p.is_file()) {
+            replace_exe(me, &copy)?;
+        }
+    }
+    Ok(to)
+}
+
+fn replace_exe(me: &Path, to: &Path) -> Result<()> {
+    if to.is_file() && (me == to || digest_file("sha256", to)? == digest_file("sha256", me)?) {
+        return Ok(());
     }
     fs::create_dir_all(to.parent().unwrap())?;
     let tmp = to.with_extension("neu");
-    fs::copy(&me, &tmp)?; // übernimmt auf Linux das Ausführrecht
+    fs::copy(me, &tmp)?; // übernimmt auf Linux das Ausführrecht
     if to.exists() {
         // Ein laufendes Programm lässt sich auf Windows umbenennen, aber nicht überschreiben
         let _ = fs::remove_file(to.with_extension("alt"));
-        fs::rename(&to, to.with_extension("alt"))?;
+        fs::rename(to, to.with_extension("alt"))?;
     }
-    fs::rename(&tmp, &to)?;
-    Ok(to)
+    fs::rename(&tmp, to)?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -27,6 +27,13 @@ pub struct State {
     pub versions: BTreeMap<String, String>,
 }
 
+impl State {
+    /// Fehlt eine installierte Mod? Gelöschte Configs legt Minecraft selbst neu an.
+    pub fn missing(&self, dir: &Path) -> bool {
+        self.files.iter().any(|(p, t)| t.managed && !dir.join(p).is_file())
+    }
+}
+
 /// Eine einzelne Änderung im Spielordner
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Op {
@@ -105,6 +112,16 @@ impl Updater {
 
     pub fn state(&self) -> Result<Option<State>> {
         read_json(&self.own("state.json"))
+    }
+
+    /// Version, zu der `rollback` zurückkehrt
+    pub fn previous(&self) -> Option<String> {
+        Some(read_json::<Journal>(&self.own("undo.json")).ok()??.old?.version)
+    }
+
+    /// Hat der Updater diese Datei installiert?
+    pub fn owns(&self, path: &str) -> bool {
+        self.state().ok().flatten().is_some_and(|s| s.files.contains_key(path))
     }
 
     /// Auswahl der optionalen Mods
@@ -232,9 +249,19 @@ impl Updater {
 
     /// Holt die neueste Version und installiert sie. `repair` prüft jede Datei, auch wenn die Version schon passt.
     pub fn update(&self, from: &Location, choices: &BTreeMap<String, bool>, repair: bool, progress: Progress) -> Result<Report> {
+        // Erst aufräumen, dann ins Netz: ein abgebrochenes Update wird auch offline rückgängig gemacht
         let _lock = self.lock()?;
         progress(Step::new("Suche nach Updates"));
-        let latest = from.latest(&self.keys)?;
+        self.locked_update(from, &from.latest(&self.keys)?, None, choices, repair, progress)
+    }
+
+    /// Wie `update`, wenn der neueste Stand schon geladen ist, zum Beispiel für mehrere Launcher.
+    pub fn update_to(&self, from: &Location, latest: &Latest, release: Option<&Release>, choices: &BTreeMap<String, bool>, repair: bool, progress: Progress) -> Result<Report> {
+        let _lock = self.lock()?;
+        self.locked_update(from, latest, release, choices, repair, progress)
+    }
+
+    fn locked_update(&self, from: &Location, latest: &Latest, release: Option<&Release>, choices: &BTreeMap<String, bool>, repair: bool, progress: Progress) -> Result<Report> {
         let old = self.state()?;
         let mut state = old.clone().unwrap_or_default();
         if latest.sequence < state.highest {
@@ -250,9 +277,16 @@ impl Updater {
             return Ok(Report { version: state.version, current: true, versions: state.versions, ..Default::default() });
         }
         progress(Step::new(format!("Lese Modliste von Version {}", latest.version)));
-        let release = from.release(&latest)?;
+        let loaded;
+        let release = match release {
+            Some(r) => r,
+            None => {
+                loaded = from.release(latest)?;
+                &loaded
+            }
+        };
         state.choices = wanted;
-        self.apply(from, &release, old, state, progress)
+        self.apply(from, release, old, state, progress)
     }
 
     fn apply(&self, from: &Location, r: &Release, old: Option<State>, mut state: State, progress: Progress) -> Result<Report> {
@@ -444,12 +478,17 @@ pub fn game_running(dir: &Path) -> bool {
 
 /// Mod-IDs aus einer NeoForge-Mod. Leer, wenn sich die Datei nicht lesen lässt.
 pub(crate) fn mod_ids(jar: &Path) -> Vec<String> {
+    mod_field(jar, "modId")
+}
+
+/// Ein Textfeld aller Mods in der Datei, zum Beispiel displayName
+pub(crate) fn mod_field(jar: &Path, field: &str) -> Vec<String> {
     let read = || -> Option<Vec<String>> {
         let mut z = zip::ZipArchive::new(fs::File::open(jar).ok()?).ok()?;
         let mut text = String::new();
         z.by_name("META-INF/neoforge.mods.toml").ok()?.take(1 << 20).read_to_string(&mut text).ok()?;
         let t: toml::Table = toml::from_str(&text).ok()?;
-        Some(t.get("mods")?.as_array()?.iter().filter_map(|m| Some(m.get("modId")?.as_str()?.to_string())).collect())
+        Some(t.get("mods")?.as_array()?.iter().filter_map(|m| Some(m.get(field)?.as_str()?.to_string())).collect())
     };
     read().unwrap_or_default()
 }

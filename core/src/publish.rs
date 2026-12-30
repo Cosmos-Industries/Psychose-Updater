@@ -1,16 +1,16 @@
 //! Vergleicht die lokale Instanz des Admins mit der letzten Version und veröffentlicht den neuen Stand.
-use crate::{http::{self, Method}, location::{Location, encode}, pack::*, sign, util::*};
+use crate::{http::{self, Method}, location::{Location, encode}, pack::*, sign, step::{Progress, Step}, util::*};
 use anyhow::{Context, Result, bail};
 use base64::{Engine, prelude::BASE64_STANDARD as B64};
 use ed25519_dalek::SigningKey;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::{BTreeMap, BTreeSet}, fs, path::{Path, PathBuf}};
 
 pub const MODRINTH: &str = "https://api.modrinth.com";
 
 /// pack-regeln.toml des Admins
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rules {
     pub name: String,
@@ -31,7 +31,7 @@ pub struct Rules {
     pub mods: Vec<ModRule>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModRule {
     /// Dateiname mit `*` als Platzhalter
@@ -63,7 +63,32 @@ pub enum Target {
     Folder(PathBuf),
 }
 
+/// Fehler, auf die die Oberfläche mit einer Frage statt einer Meldung reagiert
+#[derive(Debug)]
+pub enum Stop {
+    /// Dateien, zu denen der Admin etwas entscheiden muss
+    Unknown(Vec<String>),
+    Unchanged,
+}
+
+impl std::fmt::Display for Stop {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Stop::Unknown(l) => write!(
+                f,
+                "Diese Mods sind nicht bei Modrinth:\n  {}\nBitte in den Regeln festlegen, was mit ihnen passiert: url = \"…\", host = true (nur mit Erlaubnis des Autors) oder ignore = true.",
+                l.join("\n  ")
+            ),
+            Stop::Unchanged => write!(f, "Seit der letzten Version hat sich nichts geändert"),
+        }
+    }
+}
+
+impl std::error::Error for Stop {}
+
 pub struct Plan {
+    /// letzte veröffentlichte Version
+    pub previous: Option<String>,
     pub latest: Latest,
     pub changes: Vec<Change>,
     pub warnings: Vec<String>,
@@ -127,10 +152,13 @@ impl Target {
     }
 
     /// Lädt alles hoch. latest.json kommt zuletzt, vorher sehen Spieler nichts von der neuen Version.
-    pub fn upload(&self, files: &[(String, Vec<u8>)], latest: &[u8], message: &str) -> Result<()> {
+    pub fn upload(&self, files: &[(String, Vec<u8>)], latest: &[u8], message: &str, progress: Progress) -> Result<()> {
+        let (all, n) = (files.len() as u64, std::sync::atomic::AtomicU64::new(0));
+        let step = |p: &str| progress(Step::of(format!("Lade {p} hoch"), n.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1, all));
         match self {
             Target::Folder(d) => {
                 for (p, b) in files {
+                    step(p);
                     write_atomic(&d.join(p), b)?;
                 }
                 write_atomic(&d.join("latest.json"), latest)
@@ -145,7 +173,10 @@ impl Target {
                         _ => bail!("{p} hochladen: Fehler {code}: {}", http::short(&body)),
                     }
                 };
-                parallel(files, |(p, b)| put(p, b))?;
+                parallel(files, |(p, b)| {
+                    step(p);
+                    put(p, b)
+                })?;
                 put("latest.json", latest)
             }
             Target::Github { api, branch, token, head, .. } => {
@@ -162,6 +193,9 @@ impl Target {
                     Ok(())
                 };
                 for (p, b) in files.iter().chain([&last]) {
+                    if p != "latest.json" {
+                        step(p);
+                    }
                     let mut e = json!({"path": p, "mode": "100644", "type": "blob"});
                     // Texte gehen gesammelt in einer Anfrage, GitHub begrenzt die Zahl der Schreibzugriffe
                     match std::str::from_utf8(b) {
@@ -291,11 +325,13 @@ pub struct Draft<'a> {
     pub notes: &'a str,
     pub modrinth: &'a str,
     pub time: u64,
+    pub progress: Progress<'a>,
 }
 
 pub fn plan(d: &Draft, target: &Target, key: &SigningKey) -> Result<Plan> {
     let mut keys = d.rules.admins.clone();
     keys.push(sign::public(key));
+    (d.progress)(Step::new("Lade die letzte veröffentlichte Version"));
     let before = target.read("latest.json")?.map(|raw| sign::open(&raw, &keys)).transpose()?;
     let old: Meta = match &before {
         Some(l) => {
@@ -312,8 +348,10 @@ pub fn plan(d: &Draft, target: &Target, key: &SigningKey) -> Result<Plan> {
     }
 
     let base = format!("versions/{}-{}", before.as_ref().map_or(1, |l| l.sequence + 1), random_hex(4)?);
+    let previous = before.as_ref().map(|l| l.version.clone());
     let (mut files, mut index, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
-    let mut meta = Meta::default();
+    let versions: BTreeMap<String, String> = [("minecraft", &d.rules.minecraft), ("neoforge", &d.rules.neoforge)].into_iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+    let mut meta = Meta { versions: versions.clone(), ..Default::default() };
 
     let mut jars = Vec::new();
     for e in fs::read_dir(d.source.join("mods")).with_context(|| format!("In {} gibt es keinen Ordner mods", d.source.display()))? {
@@ -321,10 +359,12 @@ pub fn plan(d: &Draft, target: &Target, key: &SigningKey) -> Result<Plan> {
         let name = e.file_name().to_str().context("Dateiname ist kein gültiger Text")?.to_string();
         let rule = d.rules.mods.iter().find(|r| matches(&r.pattern, &name)).cloned().unwrap_or_default();
         if name.to_lowercase().ends_with(".jar") && e.path().is_file() && !rule.ignore {
+            (d.progress)(Step::new(format!("Lese {name}")));
             jars.push((digest_file("sha512", &e.path())?, name, rule));
         }
     }
     jars.sort_by(|a, b| a.1.cmp(&b.1));
+    (d.progress)(Step::new(format!("Suche {} Mods bei Modrinth", jars.len())));
     let found = lookup(d.modrinth, &jars.iter().map(|j| j.0.clone()).collect::<Vec<_>>())?;
     let (mut unknown, mut slugs) = (Vec::new(), BTreeSet::new());
     for (hash, file, rule) in jars {
@@ -389,12 +429,10 @@ pub fn plan(d: &Draft, target: &Target, key: &SigningKey) -> Result<Plan> {
         meta.mods.push(info);
     }
     if !unknown.is_empty() {
-        bail!(
-            "Diese Mods sind nicht bei Modrinth:\n  {}\nBitte in den Regeln festlegen, was mit ihnen passiert: url = \"…\", host = true (nur mit Erlaubnis des Autors) oder ignore = true.",
-            unknown.join("\n  ")
-        );
+        return Err(Stop::Unknown(unknown).into());
     }
 
+    (d.progress)(Step::new("Vergleiche Configs"));
     let mut list = Vec::new();
     for i in &d.rules.include {
         let i = i.trim_end_matches('/');
@@ -423,20 +461,19 @@ pub fn plan(d: &Draft, target: &Target, key: &SigningKey) -> Result<Plan> {
 
     let changes = diff(&old, &meta);
     if changes.is_empty() {
-        bail!("Seit der letzten Version hat sich nichts geändert");
+        return Err(Stop::Unchanged.into());
     }
     meta.changelog = vec![Entry { version: d.version.into(), time: d.time, notes: d.notes.into(), changes: changes.clone() }];
     meta.changelog.extend(old.changelog);
 
     let (ib, ih) = to_toml(&Index { hash_format: "sha256".into(), files: index })?;
-    let versions = [("minecraft", &d.rules.minecraft), ("neoforge", &d.rules.neoforge)];
     let (pb, ph) = to_toml(&Pack {
         name: d.rules.name.clone(),
         author: String::new(),
         version: d.version.into(),
         pack_format: DEFAULT_FORMAT.into(),
         index: IndexRef { file: "index.toml".into(), hash_format: "sha256".into(), hash: ih },
-        versions: versions.into_iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
+        versions,
     })?;
     let mb = serde_json::to_vec_pretty(&meta)?;
     let latest = Latest { format: 1, sequence: before.map_or(1, |l| l.sequence + 1), version: d.version.into(), path: base.clone(), pack_sha256: ph, meta_sha256: sha256(&mb) };
@@ -445,7 +482,7 @@ pub fn plan(d: &Draft, target: &Target, key: &SigningKey) -> Result<Plan> {
     // Der Stand muss sich so lesen lassen, wie ihn die Spieler lesen
     let by: BTreeMap<&str, &Vec<u8>> = files.iter().map(|(p, b)| (p.as_str(), b)).collect();
     Release::load(&latest, |p, _| by.get(p).map(|b| b.to_vec()).with_context(|| format!("{p} fehlt")))?;
-    Ok(Plan { latest, changes, warnings, files })
+    Ok(Plan { previous, latest, changes, warnings, files })
 }
 
 /// Changelog aus dem Vergleich zweier Versionen
@@ -455,6 +492,13 @@ fn diff(old: &Meta, new: &Meta) -> Vec<Change> {
     let (a, b) = (of(old), of(new));
     let mut out = Vec::new();
     let mut add = |kind, text| out.push(Change { kind, text });
+    for (k, name) in [("minecraft", "Minecraft"), ("neoforge", "NeoForge")] {
+        if let (Some(o), Some(n)) = (old.versions.get(k), new.versions.get(k))
+            && o != n
+        {
+            add(Kind::Change, format!("{name} {o} auf {n}"));
+        }
+    }
     for (k, m) in &b {
         match a.get(k) {
             None => add(Kind::Add, format!("{} {}", m.name, m.version)),

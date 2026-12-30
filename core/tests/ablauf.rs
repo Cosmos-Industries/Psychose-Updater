@@ -1,7 +1,7 @@
 //! Ganzer Ablauf vom Veröffentlichen bis zum Zurückrollen, für jeden Speicherort gleich.
 use base64::{Engine, prelude::BASE64_STANDARD as B64};
 use ed25519_dalek::SigningKey;
-use psychose::{launchers::{Dirs, Install, Kind, Launcher}, location::Location, pack::*, setup::*, step::Step, transfer::{What, transfer}, publish::*, serve::Host, sign, update::*, util::*};
+use psychose::{engine::{Engine as App, Event}, launchers::{Dirs, Install, Kind, Launcher}, location::Location, pack::*, setup::*, step::Step, transfer::{What, transfer}, publish::*, serve::Host, sign, update::*, util::*};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::Duration};
 use tempfile::TempDir;
@@ -224,6 +224,9 @@ impl World {
         fs::write(&exe, "programm").unwrap();
         Setup { dirs, quelle: self.quelle(), choices: BTreeMap::new(), progress, neoforge, exe }
     }
+    fn root(&self) -> PathBuf {
+        self.tmp.path().join("server ü")
+    }
     fn rules(&self) -> Rules {
         toml::from_str(
             r#"
@@ -254,13 +257,13 @@ impl World {
         t
     }
     fn plan(&self, t: &Target, version: &str) -> anyhow::Result<Plan> {
-        let d = Draft { source: &self.src(""), rules: &self.rules(), public: &self.at, version, notes: "Hallo", modrinth: &self.modrinth, time: 1 };
+        let d = Draft { source: &self.src(""), rules: &self.rules(), public: &self.at, version, notes: "Hallo", modrinth: &self.modrinth, time: 1, progress: &|_| {} };
         plan(&d, t, &self.key)
     }
     fn publish(&self, version: &str) -> Plan {
         let t = self.target();
         let p = self.plan(&t, version).unwrap();
-        t.upload(&p.files, &sign::seal(&p.latest, &self.key).unwrap(), version).unwrap();
+        t.upload(&p.files, &sign::seal(&p.latest, &self.key).unwrap(), version, &|_| {}).unwrap();
         p
     }
     fn updater(&self) -> Updater {
@@ -369,8 +372,8 @@ fn gleichzeitig(kind: &str) {
     let w = World::new(kind);
     let (a, b) = (w.target(), w.target());
     let (pa, pb) = (w.plan(&a, "1").unwrap(), w.plan(&b, "2").unwrap());
-    a.upload(&pa.files, &sign::seal(&pa.latest, &w.key).unwrap(), "1").unwrap();
-    let e = b.upload(&pb.files, &sign::seal(&pb.latest, &w.key).unwrap(), "2").unwrap_err();
+    a.upload(&pa.files, &sign::seal(&pa.latest, &w.key).unwrap(), "1", &|_| {}).unwrap();
+    let e = b.upload(&pb.files, &sign::seal(&pb.latest, &w.key).unwrap(), "2", &|_| {}).unwrap_err();
     assert!(e.to_string().contains("jemand anderes"), "{e:#}");
     assert_eq!(w.update().unwrap().version, "1");
 }
@@ -396,7 +399,7 @@ fn privates_repo_und_falscher_token() {
     let w = World::new("server");
     let t = Target::new(&w.at, None, Some("falsch".into())).unwrap();
     let p = w.plan(&t, "1").unwrap();
-    assert!(t.upload(&p.files, b"{}", "1").unwrap_err().to_string().contains("Zugang"));
+    assert!(t.upload(&p.files, b"{}", "1", &|_| {}).unwrap_err().to_string().contains("Zugang"));
     assert!(!w.tmp.path().join("server ü/versions").exists());
     // Pfade außerhalb und fremde Bereiche
     let base = w.at.url("");
@@ -754,4 +757,205 @@ fn laufendes_minecraft_wird_nicht_angefasst() {
     c.wait().unwrap();
     assert!(e.unwrap_err().to_string().contains("Minecraft läuft noch"));
     assert_eq!(w.update().unwrap().version, "1");
+}
+
+/// App ohne Fenster: Ereignisse landen in der Liste
+fn app(w: &World, d: &Dirs) -> (App, Arc<Mutex<Vec<Event>>>) {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let (e, exe) = (events.clone(), w.tmp.path().join("cli"));
+    fs::write(&exe, "programm").unwrap();
+    let mut app = App::new(d.clone(), exe, Quelle::default(), Box::new(move |x| e.lock().unwrap().push(x)));
+    app.modrinth = w.modrinth.clone();
+    (app, events)
+}
+
+fn einladung(w: &World) -> Value {
+    json!({"invite": format!("{}#{}", w.quelle().from, w.quelle().keys[0])})
+}
+
+fn launcher(a: &App, kind: &str) -> Value {
+    let s = a.call("state", json!({})).unwrap();
+    s["launchers"].as_array().unwrap().iter().find(|l| l["kind"] == kind).unwrap().clone()
+}
+
+#[test]
+fn app_spieler() {
+    let w = World::new("ordner");
+    w.publish("1");
+    let d = w.dirs();
+    prism(&d);
+    put(&d.data.join("ModrinthApp/app.db"), "");
+    let (a, ev) = app(&w, &d);
+    assert!(a.call("state", json!({})).unwrap()["source"].is_null());
+    for falsch in ["", "https://x.de", "https://x.de#kurz"] {
+        assert!(a.call("source", json!({"invite": falsch})).is_err());
+    }
+    a.call("source", einladung(&w)).unwrap();
+    assert_eq!(a.call("state", json!({})).unwrap()["pack"]["version"], "1");
+
+    // Einrichten in zwei Launchern: Prism sofort, Modrinth wartet auf den Import
+    let ids = json!({"ids": [launcher(&a, "prism")["id"], launcher(&a, "modrinth")["id"]]});
+    let r = a.call("setup", ids).unwrap();
+    let file = PathBuf::from(r["import"][0]["file"].as_str().unwrap());
+    let p = launcher(&a, "prism");
+    assert_eq!((&p["used"], &p["default"], &p["version"]), (&json!(true), &json!(true), &json!("1")));
+    a.tick();
+    assert_eq!(a.call("state", json!({})).unwrap()["pending"].as_array().unwrap().len(), 1);
+    let mut z = zip::ZipArchive::new(fs::File::open(file).unwrap()).unwrap();
+    let marker = std::io::read_to_string(z.by_name("overrides/psychose-updater.json").unwrap()).unwrap();
+    put(&d.data.join("ModrinthApp/profiles/Psychose/psychose-updater.json"), &marker);
+    a.tick(); // erkennt den Import ohne weiteres Zutun
+    let s = a.call("state", json!({})).unwrap();
+    assert!(s["pending"].as_array().unwrap().is_empty() && s["job"].is_null());
+    let m = launcher(&a, "modrinth");
+    assert!(m["used"] == true && m["command"].as_str().unwrap().contains("before-start --dir"));
+
+    // Update kommt von selbst, in beiden Launchern, mit Benachrichtigung und Verlauf
+    fs::remove_file(w.src("mods/create-1.jar")).unwrap();
+    w.jar("create-2.jar", "Create", "2");
+    w.publish("2");
+    ev.lock().unwrap().clear();
+    a.refresh();
+    assert_eq!((&launcher(&a, "prism")["version"], &launcher(&a, "modrinth")["version"]), (&json!("2"), &json!("2")));
+    let events = ev.lock().unwrap().clone();
+    assert!(events.iter().any(|e| matches!(e, Event::Notice { title, text } if title.contains("Version 2") && text.contains("2 Launchern"))));
+    assert!(events.iter().any(|e| matches!(e, Event::Step { text, .. } if text.starts_with("Prism Launcher: "))));
+    let h = a.call("history", json!({})).unwrap();
+    assert!(h[0]["title"] == "Version 2 installiert" && h[0]["lines"].as_array().unwrap().contains(&json!("Neu: mods/create-2.jar")), "{h}");
+    // Nichts Neues: keine Aufgabe, keine Benachrichtigung, kein Eintrag
+    ev.lock().unwrap().clear();
+    a.refresh();
+    assert!(ev.lock().unwrap().iter().all(|e| matches!(e, Event::Changed)));
+    assert_eq!(a.call("history", json!({})).unwrap().as_array().unwrap().len(), h.as_array().unwrap().len());
+
+    // Zurück, bleibt dort, und wieder vor
+    a.call("rollback", json!({})).unwrap();
+    a.refresh();
+    let p = launcher(&a, "prism");
+    assert_eq!((&p["version"], &p["skipped"]), (&json!("1"), &json!(true)));
+    a.call("repair", json!({})).unwrap();
+    assert_eq!(launcher(&a, "prism")["version"], "2");
+
+    // Eigene Mod: hinzufügen, aus, an, fremde Pfade abgelehnt
+    let jar = w.tmp.path().join("meine.jar");
+    fs::write(&jar, w.mod_jar("", "", "meine", "1")).unwrap();
+    a.call("own_add", json!({"files": [jar]})).unwrap();
+    assert!(a.call("own_add", json!({"files": [jar]})).is_err());
+    let own = |on: bool| {
+        let m = a.call("mods", json!({})).unwrap();
+        let m = m.as_array().unwrap().iter().find(|m| m["own"] == true).unwrap().clone();
+        assert_eq!(m["on"], on);
+        m["path"].as_str().unwrap().to_string()
+    };
+    a.call("own_toggle", json!({"path": own(true), "on": false})).unwrap();
+    a.call("own_toggle", json!({"path": own(false), "on": true})).unwrap();
+    assert!(own(true).ends_with(".jar"));
+    for p in ["mods/create-2.jar", "../x.jar", "config/x.jar"] {
+        assert!(a.call("own_toggle", json!({"path": p, "on": false})).is_err(), "{p}");
+    }
+
+    // Offline: Anzeige statt Absturz, installierte Version bleibt
+    fs::rename(w.root().join("latest.json"), w.root().join("weg")).unwrap();
+    a.refresh();
+    assert!(a.call("state", json!({})).unwrap()["offline"].is_string());
+    fs::rename(w.root().join("weg"), w.root().join("latest.json")).unwrap();
+    a.refresh();
+    assert!(a.call("state", json!({})).unwrap()["offline"].is_null());
+
+    // Nicht mehr nutzen
+    a.call("drop", json!({"id": launcher(&a, "modrinth")["id"]})).unwrap();
+    assert_eq!(launcher(&a, "modrinth")["used"], false);
+    assert!(d.data.join("ModrinthApp/profiles/Psychose/mods/create-2.jar").exists());
+}
+
+/// Ein Umzug, der einen Import braucht, geht nach dem Import von selbst weiter.
+#[test]
+fn app_umzug_mit_import() {
+    let w = World::new("ordner");
+    w.publish("1");
+    let d = w.dirs();
+    prism(&d);
+    put(&d.data.join("ModrinthApp/app.db"), "");
+    let (a, _) = app(&w, &d);
+    a.call("source", einladung(&w)).unwrap();
+    let von = launcher(&a, "prism")["id"].clone();
+    a.call("setup", json!({"ids": [von]})).unwrap();
+    let alt = PathBuf::from(launcher(&a, "prism")["dir"].as_str().unwrap());
+    put(&alt.join("options.txt"), "tasten");
+    let what = json!({"worlds": true, "settings": true, "mods": true, "screenshots": true});
+    let r = a.call("move", json!({"from": von, "to": launcher(&a, "modrinth")["id"], "what": what, "keep": false})).unwrap();
+    assert!(r["import"][0]["file"].is_string());
+    let id = a.call("state", json!({})).unwrap()["pending"][0]["id"].clone();
+    let neu = d.data.join("ModrinthApp/profiles/Psychose");
+    put(&neu.join("psychose-updater.json"), &json!({"id": id}).to_string());
+    a.tick();
+    assert_eq!(text(&neu.join("options.txt")), "tasten");
+    assert_eq!((&launcher(&a, "modrinth")["default"], &launcher(&a, "prism")["used"]), (&json!(true), &json!(false)));
+}
+
+#[test]
+fn app_admin() {
+    let w = World::new("ordner");
+    let d = w.dirs();
+    prism(&d);
+    let inst = d.data.join("PrismLauncher/instances/Dev");
+    let quelle = inst.join("minecraft");
+    for f in ["create-1.jar", "sodium-1.jar"] {
+        fs::create_dir_all(quelle.join("mods")).unwrap();
+        fs::copy(w.src("mods").join(f), quelle.join("mods").join(f)).unwrap();
+    }
+    put(&quelle.join("config/a.toml"), "a = 1");
+    put(&inst.join("mmc-pack.json"), r#"{"components":[{"uid":"net.minecraft","version":"1.21.1"},{"uid":"net.neoforged","version":"21.1.211"}]}"#);
+    let (a, _) = app(&w, &d);
+    let go = |c: &str, v: Value| a.call(c, v);
+    // Ohne Schlüssel und ohne Code geht nichts
+    assert!(go("admin_status", json!({})).is_err() && go("admin_compare", json!({})).is_err());
+    assert_eq!(go("admin_unlock", json!({"code": "1234"})).unwrap()["missing"], true);
+    assert!(go("admin_create", json!({"code": "kurz"})).is_err());
+    go("admin_create", json!({"code": "lang genug"})).unwrap();
+    go("admin_lock", json!({})).unwrap();
+    for _ in 0..3 {
+        assert!(go("admin_unlock", json!({"code": "falsch"})).unwrap_err().to_string().contains("stimmt nicht"));
+    }
+    assert!(go("admin_unlock", json!({"code": "lang genug"})).unwrap_err().to_string().contains("Zu viele"));
+    let (a, _) = app(&w, &d);
+    let go = |c: &str, v: Value| a.call(c, v);
+    go("admin_unlock", json!({"code": "lang genug"})).unwrap();
+
+    // Instanz und Versionen werden selbst gefunden
+    let s = go("admin_status", json!({})).unwrap();
+    assert_eq!((s["source"].as_str().unwrap(), &s["neoforge"]), (quelle.to_str().unwrap(), &json!("21.1.211")));
+    go("admin_config", json!({"to": w.quelle().from, "token": "geheimer-zugang", "folder": w.root()})).unwrap();
+    let zugang = fs::read_to_string(d.app.join("admin/zugang.txt")).unwrap();
+    assert!(!zugang.contains("geheimer") && go("admin_status", json!({})).unwrap()["token"] == true);
+
+    // Unbekannte Mod führt zu einer Frage statt zu einem Fehler
+    fs::write(quelle.join("mods/privat-1.jar"), "privat").unwrap();
+    assert_eq!(go("admin_compare", json!({})).unwrap()["unknown"], json!(["privat-1.jar"]));
+    go("admin_rule", json!({"file": "privat-1.jar", "action": "ignore"})).unwrap();
+    assert!(go("admin_publish", json!({"version": "1.0", "notes": ""})).is_err(), "ohne Vergleich");
+    let c = go("admin_compare", json!({})).unwrap();
+    assert!(c["next"] == "1.0" && c["changes"].as_array().unwrap().len() == 3, "{c}");
+    // Zwischen Vergleich und Veröffentlichen geändert
+    fs::remove_file(quelle.join("mods/sodium-1.jar")).unwrap();
+    assert!(go("admin_publish", json!({"version": "1.0", "notes": "Los"})).unwrap_err().to_string().contains("geändert"));
+    assert!(!w.root().join("latest.json").exists());
+    go("admin_compare", json!({})).unwrap();
+    go("admin_publish", json!({"version": "1.0", "notes": "Los"})).unwrap();
+    assert_eq!(go("admin_compare", json!({})).unwrap()["unchanged"], true);
+
+    // Nur NeoForge geändert ist auch eine Änderung
+    put(&inst.join("mmc-pack.json"), r#"{"components":[{"uid":"net.minecraft","version":"1.21.1"},{"uid":"net.neoforged","version":"21.1.212"}]}"#);
+    go("admin_status", json!({})).unwrap();
+    let c = go("admin_compare", json!({})).unwrap();
+    assert_eq!((&c["next"], &c["changes"][0]["text"]), (&json!("1.1"), &json!("NeoForge 21.1.211 auf 21.1.212")));
+
+    // Mit der Einladung kann ein Spieler einrichten
+    a.tick();
+    let s = go("state", json!({})).unwrap();
+    assert_eq!(s["pack"]["changelog"][0]["notes"], "Los");
+    let invite = go("admin_status", json!({})).unwrap()["invite"].clone();
+    let w2 = World::new("ordner");
+    let (b, _) = app(&w2, &w2.dirs());
+    b.call("source", json!({"invite": invite})).unwrap();
 }
