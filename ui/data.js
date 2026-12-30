@@ -21,11 +21,13 @@ const RELEASES = [
   {v:"4.0",date:"12. Dezember 2026",text:"Der Start von Season 4 auf NeoForge 1.21.1.",items:[["add","Create, Create Aeronautics und das Grundpaket"]]}
 ];
 const LAUNCHERS = [
-  {id:"prism",name:"Prism Launcher",info:"Zuletzt benutzt. Prüft vor jedem Spielstart auf Updates."},
+  {id:"prism",name:"Prism Launcher",info:"Prüft vor jedem Spielstart auf Updates."},
   {id:"modrinth",name:"Modrinth App",info:"Prüft vor jedem Spielstart auf Updates."},
   {id:"curseforge",name:"CurseForge",info:"Updates laufen über diese App."},
   {id:"norisk",name:"NoRisk Client",info:"Updates laufen über diese App."},
   {id:"dawn",name:"Dawn (früher Feather)",info:"Updates laufen über diese App."},
   {id:"vanilla",name:"Minecraft Launcher",info:"Updates laufen über diese App."}
 ];
+// id, Name, Farbton, Farbstärke
+const THEMES = [["kupfer","Kupfer",178,.6],["violett","Violett",298,1.1],["blau","Blau",255,1.1],["gruen","Grün",148,1],["rot","Rot",24,1.15],["orange","Orange",55,.85],["pink","Pink",350,1.1],["graphit","Graphit",260,0]];
 const PUBLISH = [["add","Create Deco","2.1.1, von Modrinth"],["change","Jade","15.9 auf 15.10, von Modrinth"],["change","Einstellungen","3 Dateien in config"],["remove","Tectonic","nicht mehr im Ordner"]];

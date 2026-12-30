@@ -4,7 +4,7 @@ Stand: Planung. `ui/` ist ein klickbarer Prototyp mit Beispieldaten, es wird noc
 
 ## Ziel
 
-Eine App für Windows, macOS und Linux, die das Modpack in den vorhandenen Launcher einrichtet und aktuell hält. Dieselbe App hat eine Admin-Ansicht, mit der ein neuer Stand veröffentlicht wird.
+Eine App für Windows und Linux (macOS ist nicht geplant), die das Modpack in den vorhandenen Launcher einrichtet und aktuell hält. Dieselbe App hat eine Admin-Ansicht, mit der ein neuer Stand veröffentlicht wird.
 
 ## Aufbau
 
@@ -13,7 +13,7 @@ Eine App für Windows, macOS und Linux, die das Modpack in den vorhandenen Launc
 | packwiz-Format | Modliste, Versionen, Prüfsummen, Client/Server, optionale Mods |
 | `psychose.toml` (eigene Zusatzdatei) | Kategorien, Changelog, Pack-Version, Signatur-Infos |
 | Kern (Rust) | Launcher finden, vergleichen, laden, prüfen, zurückrollen |
-| Oberfläche (Tauri 2) | Eine Codebasis für alle drei Systeme |
+| Oberfläche (Tauri 2) | Eine Codebasis für beide Systeme |
 | Server-Befehl | Derselbe Kern ohne Oberfläche, läuft vor dem Serverstart |
 
 packwiz liefert das Format, die App liest es selbst. Deshalb braucht es weder Prism noch den packwiz-installer beim Spieler. Das Pack bleibt mit packwiz-Werkzeugen lesbar.
@@ -23,7 +23,14 @@ packwiz liefert das Format, die App liest es selbst. Deshalb braucht es weder Pr
 1. App öffnen. Die Pack-Adresse ist eingebaut.
 2. Launcher werden gefunden, der zuletzt benutzte ist vorausgewählt.
 3. Ein Klick legt eine eigene Instanz an, installiert NeoForge und lädt die Mods.
-4. Danach zeigt die App Updates samt Changelog **vor** der Installation.
+4. Danach passiert alles von selbst: Updates werden im Hintergrund geladen und installiert, anschließend kommt eine Benachrichtigung mit Link zum Changelog.
+
+### Automatische Updates
+
+- Die App startet auf Wunsch mit dem Computer und prüft regelmäßig. Ist sie aus, wird beim Öffnen oder beim Spielstart aktualisiert.
+- Läuft Minecraft, wird nur geladen. Installiert wird erst nach dem Spielende.
+- Es wird nichts gefragt. Nur bei einem Problem, das der Spieler lösen muss (zum Beispiel kein Speicherplatz), sagt die Benachrichtigung, was zu tun ist. Die alte Version bleibt dann spielbar.
+- Die Benachrichtigung lässt sich abschalten, der Changelog bleibt immer lesbar.
 
 ### Launcher
 
@@ -46,6 +53,19 @@ Recherche-Stand: 30. Dezember 2026. „Update beim Start“ heißt, dass der Lau
 
 Die App erzeugt aus der packwiz-Liste eine `.mrpack` für die Ersteinrichtung. Einen Import muss der Spieler je nach Launcher einmal bestätigen. Danach arbeitet der Updater direkt im Instanz-Ordner. Ohne Update beim Start prüft die App im Hintergrund oder über den Knopf „Spielen“.
 
+### Mehrere Launcher und Umzug
+
+- Bei der Einrichtung werden alle Launcher erkannt, der Spieler wählt einen oder mehrere. Einer ist der Standard für „Spielen“, weitere lassen sich später hinzufügen.
+- Mods werden einmal in einen gemeinsamen Speicher geladen. Ein Update gilt für alle eingerichteten Launcher. Scheitert es in einem, bleibt dort die alte Version und die App zeigt es an.
+- Welten und Einstellungen bleiben je Launcher getrennt. Ein automatischer Abgleich könnte Welten beschädigen.
+- **Umzug:** Ziel wählen, dann Welten, Einstellungen, eigene Mods und Screenshots einzeln an- oder abwählen. Es wird nur kopiert, geprüft und erst dann umgestellt. Gleichnamige Welten werden nicht überschrieben, die alte Instanz wird nie automatisch gelöscht. Minecraft muss dafür geschlossen sein.
+- Anmeldedaten werden nie kopiert. Der Spieler meldet sich im neuen Launcher selbst an.
+- „Nicht mehr nutzen“ beendet nur die Updates, die Instanz bleibt liegen.
+
+### Aussehen
+
+Helligkeit (System, Hell, Dunkel) und Farbthema sind getrennt wählbar: Kupfer, Violett, Blau, Grün, Rot, Orange, Pink, Graphit. Ein Thema besteht nur aus Farbton und Farbstärke in `ui/data.js`. „Neu“, „Aktualisiert“ und „Entfernt“ behalten in jedem Thema ihre Farben.
+
 ### Regeln für Dateien
 
 - Der Updater führt Buch, welche Dateien er installiert hat, und löscht nur diese.
@@ -62,6 +82,15 @@ Die App erzeugt aus der packwiz-Liste eine `.mrpack` für die Ersteinrichtung. E
 
 ## Admin
 
+### Versteckter Zugang
+
+- In der normalen Oberfläche gibt es keinen Hinweis auf die Admin-Ansicht. Fünf Klicks auf die Versionszeile in den Einstellungen oder Strg+Umschalt+A öffnen die Code-Abfrage.
+- **Der Code allein reicht nicht zum Veröffentlichen.** Er entsperrt nur den Admin-Schlüssel, der verschlüsselt auf dem Gerät des Admins liegt. Wer den Code errät, aber keinen Schlüssel hat, kann nichts verteilen.
+- Kein Code und kein Schlüssel steht im Programm. Der Code 1234 gilt nur im Prototyp.
+- Nach drei falschen Versuchen folgt eine Wartezeit. Schlüssel einzelner Admins lassen sich sperren.
+
+### Ablauf
+
 1. Die App findet die lokale Instanz mit dem Modpack und merkt sie sich als Quelle.
 2. Sie vergleicht den Ordner mit der letzten Version: neu, aktualisiert, entfernt.
 3. Jede Mod wird über ihre Prüfsumme bei Modrinth gesucht. Treffer werden nur verlinkt.
@@ -75,13 +104,13 @@ Die Spieler laden vom veröffentlichten Stand, nicht direkt vom PC des Admins. D
 
 - **Speicherort:** Vorschlag ist ein öffentliches Repo mit GitHub Releases. Dieses Repo ist privat, Spieler könnten daraus nicht laden. Alternative ist ein eigener Webserver.
 - **Mods außerhalb von Modrinth:** Die CurseForge-Schnittstelle braucht einen Schlüssel, der nicht in die Spieler-App gehört. Je Mod ist zu klären, ob sie verlinkt, mit Erlaubnis gehostet oder von Hand geladen wird.
-- **Signierung der App:** Ohne Zertifikate warnen Windows und macOS beim ersten Öffnen. Apple verlangt dafür ein kostenpflichtiges Entwicklerkonto.
+- **Signierung der App:** Ohne Zertifikat warnt Windows beim ersten Öffnen (SmartScreen). Entweder ein Zertifikat kaufen oder den Spielern eine kurze Anleitung geben.
 - **Signierung des Packs:** Jeder Admin braucht einen eigenen Schlüssel, damit ein übernommener Speicherort keine fremden Mods verteilen kann.
 
 ## Reihenfolge
 
 1. Kern: packwiz lesen, vergleichen, laden, prüfen, zurückrollen. Mit Tests.
-2. Einrichtung für die Launcher der Stufe 1 auf allen drei Systemen.
+2. Einrichtung für die Launcher der Stufe 1 auf Windows und Linux.
 3. Oberfläche an den Kern anschließen.
 4. Admin: Vergleich, Changelog, Veröffentlichen, Server-Befehl.
 5. Launcher der Stufen 2 und 3, Selbst-Update der App, Discord-Nachricht.
