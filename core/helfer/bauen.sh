@@ -9,6 +9,7 @@ javac --release 21 -encoding UTF-8 -g:none -d "$tmp/alles" $(find . -name '*.jav
 mkdir -p "$tmp/jar/META-INF/services"
 cp -r "$tmp/alles/io" "$tmp/jar/"
 echo io.github.cosmosindustries.psychose.Start > "$tmp/jar/META-INF/services/net.neoforged.neoforgespi.earlywindow.GraphicsBootstrapper"
-printf 'Automatic-Module-Name: io.github.cosmosindustries.psychose\n' > "$tmp/manifest"
+# Fester Wert und keine Komprimierung, damit jedes JDK 21 genau dieselbe Datei baut
+printf 'Created-By: Psychose\nAutomatic-Module-Name: io.github.cosmosindustries.psychose\n' > "$tmp/manifest"
 rm -f "$to"
-jar --create --date=2026-01-01T00:00:00Z --file "$to" --manifest "$tmp/manifest" -C "$tmp/jar" .
+jar --create --no-compress --date=2026-01-01T00:00:00Z --file "$to" --manifest "$tmp/manifest" -C "$tmp/jar" .
