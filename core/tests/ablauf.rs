@@ -139,6 +139,7 @@ fn github(git: Arc<Mutex<Git>>) -> String {
 }
 
 struct World {
+    game: psychose::status::GameServer,
     tmp: TempDir,
     jars: Jars,
     modrinth: String,
@@ -174,7 +175,7 @@ impl World {
             Location::Web { base }
         };
         let jars = Jars::default();
-        let w = World { modrinth: modrinth(jars.clone()), tmp, jars, at, folder, key, git };
+        let w = World { modrinth: modrinth(jars.clone()), tmp, jars, at, folder, key, git, game: Default::default() };
         for (f, p, c) in [("sodium-1.jar", "Sodium", "sodium 1"), ("create-1.jar", "Create", "create 1"), ("map-1.jar", "Map", "map 1")] {
             w.jar(f, p, c);
         }
@@ -228,7 +229,7 @@ impl World {
         self.tmp.path().join("server ü")
     }
     fn rules(&self) -> Rules {
-        toml::from_str(
+        let r: Rules = toml::from_str(
             r#"
             name = "Psychose"
             minecraft = "1.21.1"
@@ -249,7 +250,8 @@ impl World {
             optional = true
         "#,
         )
-        .unwrap()
+        .unwrap();
+        Rules { server: self.game.clone(), ..r }
     }
     fn target(&self) -> Target {
         let mut t = Target::new(&self.at, self.folder.clone(), Some(TOKEN.into())).unwrap();
@@ -558,7 +560,7 @@ fn prism_einrichten_und_einstellungen_behalten() {
     let inst = d.data.join("PrismLauncher/instances/Psychose");
     assert_eq!(i.dir, inst.join("minecraft"));
     let cfg = text(&inst.join("instance.cfg"));
-    assert!(cfg.contains("OverrideCommands=true") && cfg.contains("before-start"), "{cfg}");
+    assert!(cfg.starts_with("[General]\nConfigVersion") && !cfg.contains("PreLaunchCommand"), "{cfg}");
     assert!(text(&inst.join("mmc-pack.json")).contains("21.1.200"));
     let texte = steps.lock().unwrap().join("\n");
     for t in ["Suche nach Updates", "Lese Modliste von Version 1", "Lade Create, ", "Create ist geladen und geprüft", " von 6", "Installiere Sodium", "Fertig"] {
@@ -809,10 +811,10 @@ fn app_spieler() {
     assert!(s["pending"].as_array().unwrap().is_empty() && s["job"].is_null());
     let m = launcher(&a, "modrinth");
     assert!(m["used"] == true && a.call("mods", json!({})).unwrap().as_array().unwrap().iter().all(|m| m["own"] == false));
-    // Ohne Startbefehl im Launcher übernimmt das die Starthilfe, Prism braucht sie nicht
+    // Die Starthilfe liegt in jedem Launcher
     let inst = d.data.join("ModrinthApp/profiles/Psychose");
     assert!(inst.join(HELPER_FILE).is_file() && Path::new(&text(&inst.join(".psychose/start"))).is_file());
-    assert!(!Path::new(p["dir"].as_str().unwrap()).join(HELPER_FILE).exists());
+    assert!(Path::new(p["dir"].as_str().unwrap()).join(HELPER_FILE).is_file());
 
     // Update kommt von selbst, in beiden Launchern, mit Benachrichtigung und Verlauf
     fs::remove_file(w.src("mods/create-1.jar")).unwrap();
@@ -1126,4 +1128,53 @@ fn version_passt_zum_server() {
     assert!(wrong().contains("Mit dem Update passt es wieder"), "{}", wrong());
     a.call("repair", json!({})).unwrap();
     assert_eq!(wrong(), "");
+}
+
+/// Server aus den Regeln: steht nach der ersten Einrichtung in der Serverliste, Status kommt direkt vom Server.
+#[test]
+fn server_eingetragen_und_status() {
+    use psychose::status::ask;
+    use std::io::{Read, Write};
+    let mc = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = mc.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        for s in mc.incoming() {
+            let mut s = s.unwrap();
+            let mut b = [0; 64];
+            // Handshake mit Status-Anfrage, wie ihn 1.21.1 schickt
+            let n = s.read(&mut b).unwrap();
+            assert_eq!((b[1], &b[n - 3..n]), (0, &[1, 1, 0][..]));
+            let text = r#"{"version":{"name":"1.21.1"},"players":{"max":20,"online":2,"sample":[{"name":"Mia"},{"name":""}]}}"#;
+            let body = [&[0, text.len() as u8][..], text.as_bytes()].concat();
+            s.write_all(&[&[body.len() as u8][..], &body].concat()).unwrap();
+        }
+    });
+    let mut w = World::new("server");
+    w.game.address = at.clone();
+    w.game.restarts = vec!["04:00".into(), "16:00".into()];
+    w.publish("1");
+    let d = w.dirs();
+    prism(&d);
+    let (a, _) = app(&w, &d);
+    a.call("source", einladung(&w)).unwrap();
+    a.call("setup", json!({"ids": [launcher(&a, "prism")["id"]]})).unwrap();
+    let list = Path::new(launcher(&a, "prism")["dir"].as_str().unwrap()).join("servers.dat");
+    let has = |s: &str| fs::read(&list).unwrap().windows(s.len()).any(|x| x == s.as_bytes());
+    assert!(has(&at) && has("Psychose"));
+    let s = a.call("server", json!({})).unwrap();
+    assert_eq!((&s["status"]["online"], &s["status"]["names"], &s["restarts"][1]), (&json!(2), &json!(["Mia"]), &json!("16:00")));
+
+    // Neue Adresse ersetzt die alte. Gelöscht vom Spieler bleibt gelöscht.
+    w.game.address = "neu.example.de".into();
+    let p = w.publish("2");
+    assert!(p.changes.iter().any(|c| c.text == "Serveradresse: neu.example.de"));
+    a.refresh();
+    assert!(has("neu.example.de") && !has(&at));
+    fs::remove_file(&list).unwrap();
+    w.jar("neu-1.jar", "Neu", "1");
+    w.publish("3");
+    a.refresh();
+    assert!(!list.exists());
+    let tot = ask("127.0.0.1:1", std::time::Duration::from_secs(1));
+    assert!(tot.is_err() && ask("böse adresse", std::time::Duration::from_secs(1)).is_err());
 }

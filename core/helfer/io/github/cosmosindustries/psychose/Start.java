@@ -25,7 +25,11 @@ public final class Start implements GraphicsBootstrapper {
     private static final int RESTART = 3;
     /** Update nicht möglich, die letzte Zeile erklärt den Grund. Das Spiel startet trotzdem. */
     private static final int FAILED = 4;
+    /** Minecraft hält Dateien offen. Es muss zugehen, danach macht der Updater weiter. */
+    private static final int AFTER_EXIT = 5;
 
+    private Path updater;
+    private Path folder;
     private JFrame window;
     private boolean closed;
     private volatile String text = "Suche nach Updates";
@@ -43,7 +47,10 @@ public final class Start implements GraphicsBootstrapper {
         } catch (Exception | LinkageError e) {
             System.out.println("[Psychose] Updater nicht gestartet: " + e);
         }
-        if (code == RESTART || code == FAILED) {
+        if (code == RESTART || code == FAILED || code == AFTER_EXIT) {
+            if (code == AFTER_EXIT) {
+                continueLater();
+            }
             try {
                 if (!GraphicsEnvironment.isHeadless()) {
                     JOptionPane.showMessageDialog(null, "<html><body style='width:340px'>" + text.replace("&", "&amp;").replace("<", "&lt;"), "Psychose",
@@ -52,7 +59,7 @@ public final class Start implements GraphicsBootstrapper {
             } catch (Exception | LinkageError e) {
                 System.out.println("[Psychose] " + text);
             }
-            if (code == RESTART) {
+            if (code != FAILED) {
                 System.exit(0);
             }
         }
@@ -69,6 +76,8 @@ public final class Start implements GraphicsBootstrapper {
             System.out.println("[Psychose] Updater fehlt: " + exe);
             return 0;
         }
+        updater = exe;
+        folder = dir;
         Process p = new ProcessBuilder(List.of(exe.toString(), "before-start", "--dir", dir.toString(), "--in-game", value(args, "--fml.neoForgeVersion", "unbekannt")))
                 .redirectErrorStream(true).start();
         p.getOutputStream().close();
@@ -88,6 +97,16 @@ public final class Start implements GraphicsBootstrapper {
             close();
         }
         return p.waitFor();
+    }
+
+    /** Läuft ohne Verbindung zu diesem Programm weiter und wartet, bis es beendet ist. */
+    private void continueLater() {
+        try {
+            new ProcessBuilder(List.of(updater.toString(), "before-start", "--dir", folder.toString(), "--after", Long.toString(ProcessHandle.current().pid())))
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start().getOutputStream().close();
+        } catch (Exception e) {
+            System.out.println("[Psychose] Update nach dem Beenden nicht möglich: " + e);
+        }
     }
 
     private static String value(String[] args, String name, String other) {

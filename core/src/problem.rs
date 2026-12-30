@@ -57,6 +57,11 @@ fn found(cause: impl Into<String>, help: impl Into<String>) -> Found {
     Found { cause: cause.into(), help: help.into(), fix: None, harmless: false }
 }
 
+/// Hält ein anderes Programm die Datei offen? Unter Linux stört das nie.
+pub fn in_use(e: &anyhow::Error) -> bool {
+    cfg!(windows) && e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>()).any(|i| matches!(i.raw_os_error(), Some(32 | 33)))
+}
+
 /// Fehler des Updaters. `online` prüft, ob das Internet überhaupt geht.
 pub fn explain(e: &anyhow::Error, online: impl Fn() -> bool) -> Problem {
     let text = format!("{e:#}");
@@ -67,7 +72,7 @@ pub fn explain(e: &anyhow::Error, online: impl Fn() -> bool) -> Problem {
         own(found("Auf der Festplatte ist kein Platz mehr.", "Mach etwas Platz frei, danach geht es von selbst weiter."))
     } else if has("Minecraft läuft noch") && !has("ersetzen") {
         own(found("Minecraft läuft gerade.", "Das Update kommt, sobald du das Spiel schließt."))
-    } else if io.is_some_and(|i| i.kind() == std::io::ErrorKind::PermissionDenied || matches!(i.raw_os_error(), Some(32 | 33) if cfg!(windows))) {
+    } else if in_use(e) || io.is_some_and(|i| i.kind() == std::io::ErrorKind::PermissionDenied) {
         own(found("Eine Datei ist gerade gesperrt oder darf nicht geändert werden.", "Schließe Minecraft und den Launcher. Wenn es bleibt, blockiert vielleicht der Virenscanner den Ordner."))
     } else if has("ist nicht erreichbar") {
         if online() {

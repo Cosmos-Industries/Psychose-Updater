@@ -118,15 +118,7 @@ impl Setup<'_> {
                 {"uid": "net.minecraft", "version": v("minecraft")?, "important": true},
                 {"uid": "net.neoforged", "version": v("neoforge")?}]});
             write_atomic(&tmp.join("mmc-pack.json"), &serde_json::to_vec_pretty(&pack)?)?;
-            let exe = if l.flatpak {
-                // Flatpak sieht nur den eigenen Ordner, deshalb liegt das Programm in der Instanz
-                let to = tmp.join("psychose");
-                fs::copy(&self.exe, &to)?;
-                root.join(&name).join("psychose")
-            } else {
-                self.exe.clone()
-            };
-            write_atomic(&tmp.join("instance.cfg"), instance_cfg(l.kind, &name, &exe, memory_gb()).as_bytes())?;
+            write_atomic(&tmp.join("instance.cfg"), instance_cfg(l.kind, &name, memory_gb()).as_bytes())?;
             Ok(r)
         };
         let made = build().and_then(|r| {
@@ -200,10 +192,9 @@ pub fn imported(l: &Launcher, id: &str) -> Option<PathBuf> {
     l.roots.iter().find_map(|r| find_marker(r, id, if l.kind == Kind::Dawn { 6 } else { 3 }))
 }
 
-/// Sorgt dafür, dass der Updater vor dem Spiel läuft, auch wenn der Launcher keinen Startbefehl kennt.
-/// Prism und MultiMC haben den Startbefehl, der noch früher läuft.
+/// Sorgt dafür, dass der Updater vor dem Spiel läuft, in jedem Launcher auf dieselbe Art.
 pub fn add_helper(i: &Install, exe: &Path) -> Result<()> {
-    if i.launcher.how() == How::Instance || game_running(&i.dir) {
+    if game_running(&i.dir) {
         return Ok(());
     }
     let own = i.dir.join(".psychose");
@@ -288,16 +279,9 @@ fn memory_gb() -> u64 {
     (s.total_memory() >> 31).clamp(4, 8)
 }
 
-fn instance_cfg(kind: Kind, name: &str, exe: &Path, gb: u64) -> String {
-    // Schrägstriche funktionieren auch auf Windows und müssen nicht maskiert werden
-    let exe = if cfg!(windows) { exe.display().to_string().replace('\\', "/") } else { exe.display().to_string() };
-    let mem = gb * 1024;
-    let rest = format!("InstanceType=OneSix\nname={name}\niconKey=default\nOverrideMemory=true\nMinMemAlloc=1024\nMaxMemAlloc={mem}\nOverrideCommands=true\n");
-    if kind == Kind::Multimc {
-        return format!("{rest}PreLaunchCommand=\"{exe}\" before-start\n");
-    }
-    let cmd = format!("\"{exe}\" before-start").replace('\\', "\\\\").replace('"', "\\\"");
-    format!("[General]\nConfigVersion=1.2\n{rest}PreLaunchCommand=\"{cmd}\"\n")
+fn instance_cfg(kind: Kind, name: &str, gb: u64) -> String {
+    let head = if kind == Kind::Multimc { "" } else { "[General]\nConfigVersion=1.2\n" };
+    format!("{head}InstanceType=OneSix\nname={name}\niconKey=default\nOverrideMemory=true\nMinMemAlloc=1024\nMaxMemAlloc={}\n", gb * 1024)
 }
 
 /// Passt NeoForge an, wenn das Pack eine andere Version braucht. Liefert einen Hinweis, falls der Spieler selbst etwas tun muss.
@@ -442,7 +426,7 @@ fn launcher_running(k: Kind) -> bool {
     })
 }
 
-/// Legt das Programm an einen festen Platz, damit der Startbefehl auch nach dem Aufräumen der Downloads funktioniert.
+/// Legt das Programm an einen festen Platz, damit die Starthilfe auch nach dem Aufräumen der Downloads funktioniert.
 pub fn install_self(dirs: &Dirs) -> Result<PathBuf> {
     install_exe(dirs, &std::env::current_exe()?)
 }
@@ -453,9 +437,6 @@ pub fn install_exe(dirs: &Dirs, me: &Path) -> Result<PathBuf> {
     replace_exe(me, &to)?;
     for i in dirs.registry()?.installs.into_iter().filter(|i| i.dir.is_dir()) {
         add_helper(&i, &to)?;
-        if let Some(copy) = i.dir.parent().map(|p| p.join("psychose")).filter(|p| i.launcher.how() == How::Instance && p.is_file()) {
-            replace_exe(me, &copy)?;
-        }
     }
     Ok(to)
 }
@@ -474,16 +455,4 @@ fn replace_exe(me: &Path, to: &Path) -> Result<()> {
     }
     fs::rename(&tmp, to)?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn startbefehl() {
-        let c = instance_cfg(Kind::Prism, "Psychose", Path::new("/home/a b/psychose"), 4);
-        assert!(c.contains("PreLaunchCommand=\"\\\"/home/a b/psychose\\\" before-start\"\n") && c.starts_with("[General]\nConfigVersion"), "{c}");
-        assert!(instance_cfg(Kind::Multimc, "P", Path::new("/x"), 4).contains("PreLaunchCommand=\"/x\" before-start\n"));
-    }
 }

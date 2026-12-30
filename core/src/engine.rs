@@ -1,5 +1,5 @@
 //! Steuerung der App: ein Befehl mit JSON rein, JSON raus. Läuft ohne Fenster und ist deshalb vollständig testbar.
-use crate::{gameserver::{Want, mismatch, want}, admin::Admin, history, http, launchers::*, location::Location, pack::{Entry, Latest, Release, Side}, play, problem::{self, Fix, Problem, Source}, report, setup::*, step::Step, transfer::What, update::{Report, game_running, mod_field, read_json}, util::*};
+use crate::{gameserver::{Want, mismatch, want}, admin::Admin, history, http, launchers::*, location::Location, pack::{Entry, Latest, Release, Side}, play, problem::{self, Fix, Problem, Source}, report, setup::*, status::{self, GameServer}, step::Step, transfer::What, update::{Report, game_running, mod_field, read_json}, util::*};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -49,6 +49,8 @@ pub struct PackInfo {
     pub mods: Vec<PackMod>,
     #[serde(default)]
     pub reports: String,
+    #[serde(default)]
+    pub game: GameServer,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -69,7 +71,7 @@ impl PackInfo {
             let default = i.managed.as_ref()?.option.as_ref().is_none_or(|o| o.default);
             Some(PackMod { name: m.name.clone(), version: m.version.clone(), category: m.category.clone(), side: m.side, optional: m.optional, default, path: i.path.clone() })
         });
-        PackInfo { from: from.into(), version: r.latest.version.clone(), sequence: r.latest.sequence, versions: r.versions.clone(), changelog: r.meta.changelog.clone(), mods: mods.collect(), reports: r.meta.reports.clone() }
+        PackInfo { from: from.into(), version: r.latest.version.clone(), sequence: r.latest.sequence, versions: r.versions.clone(), changelog: r.meta.changelog.clone(), mods: mods.collect(), reports: r.meta.reports.clone(), game: r.meta.game.clone() }
     }
 }
 
@@ -253,6 +255,7 @@ impl Engine {
             }
             "repair" => self.all("Dateien werden geprüft", true, &BTreeMap::new()),
             "rollback" => self.rollback(),
+            "server" => self.game_server(),
             "option" => {
                 #[derive(Deserialize)]
                 struct A {
@@ -367,10 +370,6 @@ impl Engine {
             "settings": {"background": s.background, "notify": s.notify}, "job": live.job, "checked": live.checked, "next": live.next,
             "problems": problem::list(&self.dirs), "offline": live.offline, "waiting": live.waiting, "admin": self.has_admin(), "data": self.dirs.app,
         }))
-    }
-
-    fn exe_path(&self) -> PathBuf {
-        self.dirs.app.join("bin").join(if cfg!(windows) { "psychose.exe" } else { "psychose" })
     }
 
     /// Verbindet ohne Rückfrage beim Server, die nächste Prüfung folgt sofort.
@@ -690,14 +689,13 @@ impl Engine {
 
     fn done_setup(&self, i: &Install, r: &Report, say: &(dyn Fn(Step) + Sync)) -> Result<()> {
         let mut lines = vec![format!("Spielordner: {}", i.dir.display())];
-        match i.launcher.how() {
-            How::Instance => lines.push(format!("Startbefehl eingetragen: {} before-start", self.exe_path().display())),
-            How::Profile => lines.push("NeoForge installiert und Profil „Psychose“ angelegt".into()),
-            _ => {}
+        if i.launcher.how() == How::Profile {
+            lines.push("NeoForge installiert und Profil „Psychose“ angelegt".into());
         }
-        if i.launcher.how() != How::Instance {
-            lines.push(format!("Starthilfe eingetragen, sie sucht vor jedem Spielstart nach Updates: {HELPER_FILE}"));
+        if let Some(s) = &r.server {
+            lines.push(format!("In die Serverliste eingetragen: {s}"));
         }
+        lines.push(format!("Starthilfe eingetragen, sie sucht vor jedem Spielstart nach Updates: {HELPER_FILE}"));
         lines.extend(history::lines(r));
         self.log(i.launcher.name(), &format!("Eingerichtet mit Version {}", r.version), lines, false);
         self.loader(i, r, say)
@@ -864,6 +862,13 @@ impl Engine {
         }
         play::open(i.launcher, Some(i))?;
         Ok(json!({"direct": i.launcher.how() == How::Instance, "name": i.launcher.name()}))
+    }
+
+    /// Status des Minecraft-Servers, `null` ohne eingetragenen Server
+    fn game_server(&self) -> Result<Value> {
+        let Some(g) = self.pack().map(|p| p.game).filter(|g| !g.is_empty()) else { return Ok(Value::Null) };
+        let status = status::ask(&g.address, Duration::from_secs(4));
+        Ok(json!({"name": g.name, "address": g.address, "restarts": g.restarts, "zone": g.zone, "status": status.as_ref().ok(), "why": status.as_ref().err().map(|e| format!("{e:#}"))}))
     }
 
     /// Alle Mods: aus dem Pack und eigene des Spielers

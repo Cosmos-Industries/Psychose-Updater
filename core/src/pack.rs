@@ -165,6 +165,8 @@ pub struct Meta {
     /// Server für Fehlerberichte, falls das Pack selbst woanders liegt
     #[serde(default)]
     pub reports: String,
+    #[serde(default)]
+    pub game: crate::status::GameServer,
     /// Prüfsummen der mitgelieferten Dateien, für den Vergleich mit der nächsten Version
     #[serde(default)]
     pub files: BTreeMap<String, String>,

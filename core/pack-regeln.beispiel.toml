@@ -11,6 +11,13 @@ force = []
 # Öffentliche Schlüssel weiterer Admins
 admins = []
 
+# Kommt bei allen in die Serverliste, die Adresse ist öffentlich lesbar
+# [server]
+# address = "mc.example.de"
+# name = "Psychose"
+# restarts = ["04:00", "16:00"]
+# zone = "Europe/Berlin"
+
 # Eigene Mod des Admins, gehört nicht ins Pack
 # [[mod]]
 # match = "meine-mod-*.jar"

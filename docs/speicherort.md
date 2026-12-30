@@ -94,6 +94,20 @@ Danach meldet der Befehl, welche Version auf dem Server läuft. Dafür braucht e
 
 NeoForge wird auf dem Server nicht installiert, der Befehl nennt nur die nötige Version.
 
+## Serveradresse und Neustarts
+
+In der App unter „Speicherort“ oder in `pack-regeln.toml`:
+
+```toml
+[server]
+address = "mc.example.de:25565"
+name = "Psychose"
+restarts = ["04:00", "16:00"]
+zone = "Europe/Berlin"
+```
+
+**Die Adresse ist im Pack öffentlich lesbar.** Bei einem Server zu Hause ist das der eigene Anschluss, deshalb am besten eine Whitelist einschalten. SRV-Einträge werden für den Status nicht aufgelöst, dann den Port mit angeben. Den Neustart selbst führt weiter euer Server aus, die App zeigt nur die Zeiten.
+
 ## Fehlerberichte
 
 `psychose serve` nimmt Fehlerberichte der Spieler an, höchstens 200 Stück mit je 512 KB. Lesen kann sie nur der Admin, in der App unter „Berichte“. Liegt das Pack bei GitHub, trägt der Admin unter „Speicherort“ einen Server für Berichte ein (`reports` in `pack-regeln.toml`). Ohne Server speichert die App den Bericht als Datei, die der Spieler selbst verschickt.

@@ -21,8 +21,8 @@ packwiz liefert das Format, die App liest es selbst. Deshalb braucht es weder Pr
 ## Spieler
 
 1. App öffnen und die Einladung des Admins einfügen. Sie lässt sich auch fest einbauen.
-2. Launcher werden gefunden, der zuletzt benutzte ist vorausgewählt.
-3. Ein Klick legt eine eigene Instanz an, installiert NeoForge und lädt die Mods.
+2. Launcher werden gefunden. Bei genau einem geht es sofort los, bei mehreren fragt die App.
+3. Sie legt eine eigene Instanz an, installiert NeoForge, lädt die Mods von GitHub und trägt den Server in die Serverliste ein.
 4. Danach passiert alles von selbst: Updates werden im Hintergrund geladen und installiert, anschließend kommt eine Benachrichtigung mit Link zum Changelog.
 
 ### Automatische Updates
@@ -36,7 +36,9 @@ packwiz liefert das Format, die App liest es selbst. Deshalb braucht es weder Pr
 
 ### Start zusammen mit Minecraft
 
-Prism und MultiMC rufen den Updater über ihren Startbefehl auf. In allen anderen Launchern macht das die **Starthilfe**, eine kleine Datei im Mods-Ordner (`core/helfer/`). NeoForge ruft sie auf, bevor es die Mods einliest. Neue Mods gelten deshalb noch im selben Start. Nur nach einer neuen NeoForge-Version muss Minecraft einmal neu gestartet werden.
+In jedem Launcher startet die **Starthilfe** den Updater, eine kleine Datei im Mods-Ordner (`core/helfer/`). NeoForge ruft sie auf, bevor es die Mods einliest. Neue Mods gelten deshalb noch im selben Start. Nur nach einer neuen NeoForge-Version muss Minecraft einmal neu gestartet werden.
+
+Minecraft wartet solange und hat noch keine Welt und keine Mod geladen. Hält Windows trotzdem schon eine Datei offen, schließt sich Minecraft, und das Update läuft danach weiter. Läuft das Spiel bereits, wird nie etwas geändert.
 
 Danach beendet sich der Updater. Nur wer „Im Hintergrund aktuell halten“ eingeschaltet lässt, behält die App im Infobereich.
 
@@ -46,14 +48,20 @@ Danach beendet sich der Updater. Nur wer „Im Hintergrund aktuell halten“ ein
 - Mit „Fehler melden“ geht ein Bericht mit Log an den Admin. Der Spieler sieht den Text vorher. Zugangsdaten, Benutzername und IP-Adressen werden entfernt. Von selbst wird nichts gesendet.
 - Stürzt der Updater selbst ab, gilt dasselbe beim nächsten Start.
 
+### Server
+
+- Die Übersicht zeigt, ob der Server online ist, wer spielt und wann er das nächste Mal neu startet. Der Status kommt direkt vom Server, wie in der Serverliste.
+- Der Admin trägt Adresse und tägliche Neustarts einmal ein. Sie kommen mit der nächsten Veröffentlichung zu allen.
+- Ändert sich die Adresse, wird der Eintrag ersetzt. Löscht ihn ein Spieler, bleibt er gelöscht.
+
 ### Launcher
 
 Recherche-Stand: 30. Dezember 2026.
 
 | Launcher | Einrichtung | Update vor dem Spielstart | Belegt durch |
 |---|---|---|---|
-| Prism Launcher | Instanz wird direkt angelegt | ja, wird eingetragen | Quellcode, Datei mit Qt gelesen |
-| MultiMC | Instanz wird direkt angelegt | ja, wird eingetragen | gleiches Format wie Prism, ungeprüft |
+| Prism Launcher | Instanz wird direkt angelegt | ja, Starthilfe | Quellcode, Datei mit Qt gelesen |
+| MultiMC | Instanz wird direkt angelegt | ja, Starthilfe | gleiches Format wie Prism, ungeprüft |
 | Minecraft Launcher | NeoForge und Profil werden angelegt | ja, Starthilfe | echter NeoForge-Installer |
 | Modrinth App | einmal `.mrpack` importieren | ja, Starthilfe | Quellcode |
 | NoRisk Client | einmal `.mrpack` importieren | ja, Starthilfe | Quellcode |
@@ -122,7 +130,7 @@ Die Spieler laden vom veröffentlichten Stand, nicht direkt vom PC des Admins. D
 
 ## Offene Punkte
 
-- **Speicherort:** Beide Wege sind eingebaut, siehe [speicherort.md](speicherort.md). Offen ist nur, welchen ihr nutzt.
+- **Speicherort:** Das Pack liegt bei GitHub, siehe [speicherort.md](speicherort.md). Das Repo dafür muss noch angelegt werden.
 - **Mods außerhalb von Modrinth:** Die CurseForge-Schnittstelle braucht einen Schlüssel, der nicht in die Spieler-App gehört. Je Mod ist zu klären, ob sie verlinkt, mit Erlaubnis gehostet oder von Hand geladen wird.
 - **Signierung der App:** Ohne Zertifikat warnt Windows beim ersten Öffnen (SmartScreen). Entweder ein Zertifikat kaufen oder den Spielern eine kurze Anleitung geben.
 

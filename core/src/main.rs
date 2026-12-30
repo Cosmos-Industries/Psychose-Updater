@@ -77,6 +77,9 @@ enum Cmd {
         /// Aufruf aus dem startenden Spiel, mit der laufenden NeoForge-Version
         #[arg(long)]
         in_game: Option<String>,
+        /// Erst warten, bis dieses Programm beendet ist
+        #[arg(long)]
+        after: Option<u32>,
     },
     /// Alle eingerichteten Launcher aktualisieren, mit --dir nur einen Ordner
     Update {
@@ -220,6 +223,18 @@ fn after(dirs: &Dirs, dir: &Path, r: &Report) -> Result<Option<String>> {
     Ok(hint)
 }
 
+/// Wartet höchstens fünf Minuten auf das Ende eines Programms.
+fn wait_for(pid: u32) {
+    let (pid, mut s) = (sysinfo::Pid::from_u32(pid), sysinfo::System::new());
+    for _ in 0..600 {
+        s.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+        if s.process(pid).is_none() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
 fn choose(dirs: &Dirs, kind: Option<Kind>, data: Option<PathBuf>) -> Result<Launcher> {
     if let Some(d) = data {
         let k = kind.context("Zu --data gehört auch --launcher")?;
@@ -304,7 +319,10 @@ fn run(cli: Cli) -> Result<()> {
             dirs.save(&reg)?;
             println!("{} bekommt keine Updates mehr. Die Dateien liegen weiter in {}", launcher.name(), i.dir.display());
         }
-        Cmd::BeforeStart { dir, in_game } => {
+        Cmd::BeforeStart { dir, in_game, after: wait } => {
+            if let Some(pid) = wait {
+                wait_for(pid);
+            }
             // Ein Fehler beim Update darf das Spielen mit der alten Version nicht verhindern
             let q = Quelle::read(&dir)?;
             if q.paused {
@@ -320,6 +338,8 @@ fn run(cli: Cli) -> Result<()> {
                 println!("Beim letzten Mal: {}. {} {}", p.title, p.cause, p.help);
                 problem::add(dirs, p)?;
             }
+            // Merkt sich einen Versuch nach dem Beenden, damit Minecraft nicht endlos wieder zugeht
+            let retry = dir.join(".psychose/nach-dem-beenden");
             let from: Location = q.from.parse()?;
             let res = Ok(&from).and_then(|l| u.update(l, &BTreeMap::new(), false, &show));
             // Hinweis, wenn wichtige Mods nicht zum Server passen. Das Spiel startet trotzdem.
@@ -332,6 +352,7 @@ fn run(cli: Cli) -> Result<()> {
             };
             match res {
                 Ok(r) => {
+                    let _ = std::fs::remove_file(&retry);
                     problem::solved(dirs, &dir);
                     let hint = after(dirs, &dir, &r)?;
                     if let Some(neo) = &in_game
@@ -344,6 +365,12 @@ fn run(cli: Cli) -> Result<()> {
                     if note()?.is_some() && in_game.is_some() {
                         std::process::exit(4);
                     }
+                }
+                Err(e) if in_game.is_some() && problem::in_use(&e) && !retry.exists() => {
+                    println!("Technische Meldung: {e:#}");
+                    std::fs::write(&retry, "")?;
+                    println!("Minecraft hält schon eine Datei offen, die das Update ersetzt. Minecraft schließt sich jetzt und das Update läuft weiter. Starte in etwa einer Minute noch einmal.");
+                    std::process::exit(5);
                 }
                 Err(e) if u.state()?.is_some() => {
                     let p = problem::explain(&e, || psychose::http::exists(publish::MODRINTH).is_ok());

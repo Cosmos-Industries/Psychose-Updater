@@ -19,7 +19,7 @@ const store=(k,v)=>{try{if(v===undefined)return JSON.parse(localStorage.getItem(
 /* D ist der letzte Stand des Updaters, S nur das, was der Nutzer gerade in der Anzeige macht. */
 let D=null;
 const S={role:"player",view:"home",picked:null,theme:"kupfer",mode:"system",q:"",side:"all",cat:"Alle",sort:"cat",naming:false,
-  mods:[],history:[],myCats:store("kategorien")||{},extraCats:store("eigene-kategorien")||[],admin:null,cmp:null,cmpErr:"",reports:null,notes:"",version:"",invite:"",inviteErr:""};
+  mods:[],history:[],myCats:store("kategorien")||{},extraCats:store("eigene-kategorien")||[],admin:null,cmp:null,cmpErr:"",reports:null,server:null,notes:"",version:"",invite:"",inviteErr:""};
 
 /* Aussehen: wird gespeichert, "system" folgt dem Betriebssystem */
 const dark=matchMedia("(prefers-color-scheme:dark)");
@@ -58,13 +58,14 @@ const day=t=>new Date(t*1000).toLocaleDateString("de",{day:"numeric",month:"long
 const when=t=>day(t)===day(Date.now()/1000)?`heute um ${clock(t)}`:`am ${day(t)} um ${clock(t)}`;
 const mb=n=>(n/1e6).toLocaleString("de",{maximumFractionDigits:1})+" MB";
 const used=()=>D.launchers.filter(l=>l.used), std=()=>used().find(l=>l.default);
+const zone=a=>a.game.zone||Intl.DateTimeFormat().resolvedOptions().timeZone;
 const isSetup=()=>S.role==="player"&&(!D.source||!used().length);
-const DOES={instance:"Legt eine eigene Instanz „Psychose“ an und trägt den Updater als Startbefehl ein.",profile:"Installiert NeoForge und legt ein eigenes Profil „Psychose“ an.",import:"Du importierst einmal eine kleine Datei, danach läuft alles von selbst.",folder:"Eigener Spielordner."};
+const DOES={instance:"Legt eine eigene Instanz „Psychose“ an.",profile:"Installiert NeoForge und legt ein eigenes Profil „Psychose“ an.",import:"Du importierst einmal eine kleine Datei, danach läuft alles von selbst.",folder:"Eigener Spielordner."};
 
 /* ---------- Navigation und Statuszeile ---------- */
 const VIEWS={player:[["home","Übersicht"],["mods","Mods"],["log","Änderungen"],["history","Verlauf"],["settings","Einstellungen"]],admin:[["publish","Veröffentlichen"],["mods","Mods"],["reports","Berichte"],["place","Speicherort"]]};
 const pill=spring(y=>{const p=$(".pill");if(p)p.style.transform=`translateY(${y}px)`});
-async function go(view){S.view=view;S.q="";await load();draw(true);main.scrollTop=0;main.focus({preventScroll:true})}
+async function go(view){S.view=view;S.q="";await load();draw(true);askServer();main.scrollTop=0;main.focus({preventScroll:true})}
 let navHtml="";
 function nav(){
   const list=isSetup()?[["setup","Einrichtung"],["history","Verlauf"]]:VIEWS[S.role],bad=D.problems.length+used().filter(l=>l.hint).length;
@@ -110,13 +111,36 @@ const FIX={repair:"Dateien reparieren",rollback:"Vorherige Version",disable:"Mod
 const problems=()=>D.problems.map(p=>`<div class="card bad"><h2>${esc(p.title)}</h2><p>${esc(p.cause)} ${esc(p.help)}</p><p class="small soft">${[p.launcher,when(p.time)].filter(Boolean).map(esc).join(", ")}</p>
   ${p.detail&&p.detail!==p.cause?`<details><summary>Technische Meldung</summary><p class="small mono">${esc(p.detail)}</p></details>`:""}
   <div class="row-btn">${p.fix?btn("fix",FIX[p.fix.do],{id:p.id},"main"):""}${p.sent?`<span class="tag add">Bericht gesendet</span>`:btn("report",p.harmless?"Trotzdem melden":"Fehler melden",{id:p.id},p.fix||p.harmless?"":"main")}${btn("dismiss","Ausblenden",{id:p.id})}</div></div>`).join("");
+/* Minecraft-Server: Status und nächster Neustart in der Zeit des Spielers */
+const nextRestart=g=>{
+  if(!g.restarts.length)return null;
+  // Uhrzeit in der Zone des Servers, der Abstand gilt dann überall
+  let p;try{p=new Intl.DateTimeFormat("de",{hour:"2-digit",minute:"2-digit",hourCycle:"h23",timeZone:g.zone||undefined}).formatToParts()}catch{return null}
+  const at=k=>+p.find(x=>x.type===k).value,now=at("hour")*60+at("minute");
+  const left=g.restarts.map(t=>{const [h,m]=t.split(":");return (h*60+ +m-now+1440)%1440});
+  return {left:Math.min(...left),since:Math.min(...left.map(l=>(1440-l)%1440))};
+};
+const span=m=>m<1?"jetzt":m<60?`in ${m} Min.`:`in ${Math.floor(m/60)} Std.${m%60?` ${m%60} Min.`:""}`;
+const gameServer=()=>{
+  const g=S.server;if(!g)return "";
+  const s=g.status,r=nextRestart(g),again=!s&&r&&r.since<10;
+  const state=g.loading?["wait","Wird abgefragt"]:s?["ok",`Online, ${s.online} von ${s.max} Spielern`]:again?["busy","Startet gerade neu"]:["bad","Nicht erreichbar"];
+  return `<section class="sec"><h2>Server</h2><div class="list"><div class="item"><span class="dot" data-kind="${state[0]}"></span><span class="grow"><h3>${state[1]}</h3><p>${esc(g.address)}${s?.names.length?`, dabei: ${s.names.map(esc).join(", ")}`:""}</p></span>${btn("copy","Adresse kopieren",{text:g.address})}</div>
+  ${r?`<div class="item"><span class="grow"><h3>Nächster Neustart ${span(r.left)}</h3><p>Täglich um ${g.restarts.join(", ")} Uhr${g.zone&&g.zone!==Intl.DateTimeFormat().resolvedOptions().timeZone?` (${esc(g.zone)})`:""}. Dabei holt sich der Server auch neue Mods.</p></span></div>`:""}</div></section>`;
+};
+/* Läuft neben der Anzeige her, ein Server ohne Antwort hält nichts auf. */
+let asking=false;
+async function askServer(){
+  if(asking||S.view!=="home"||document.hidden)return;asking=true;
+  try{S.server=await api.call("server");if(S.view==="home")draw()}catch{/* der nächste Versuch folgt */}finally{asking=false}
+}
 const server=()=>{const l=std();return l?.mismatch?`<div class="card warn"><h2>Deine Mods passen nicht zum Server</h2><p>${esc(l.mismatch)}</p><div class="row-btn">${/Der Server braucht/.test(l.mismatch)?btn("check","Erneut prüfen"):btn("repair","Jetzt aktualisieren",{},"main")}</div></div>`:""};
 const hints=()=>used().filter(l=>l.hint).map(l=>`<div class="card"><h2>${esc(l.name)} braucht kurz dich</h2><p>${esc(l.hint)}</p><div class="row-btn">${btn("open",`${l.name} öffnen`,{kind:l.kind})}</div></div>`).join("");
 const pending=()=>D.pending.map(p=>`<div class="card"><h2>Noch ein Schritt im ${esc(p.name)}</h2><p>Wähle dort „Importieren“ und dann diese Datei. Sobald das geschehen ist, macht der Updater von selbst weiter${p.moving?" und schließt den Umzug ab":""}.</p>
   <p class="small mono">${esc(p.file)}</p><div class="row-btn">${btn("open",`${p.name} öffnen`,{kind:p.kind},"main")}${btn("show","Datei zeigen",{path:p.file})}${btn("cancelImport","Abbrechen",{id:p.id})}</div></div>`).join("");
 const setupLabel=()=>{const n=S.picked.size,l=D.launchers.find(l=>S.picked.has(l.id));return n===1&&l?`Im ${l.name} einrichten`:n?`In ${n} Launchern einrichten`:"Launcher auswählen"};
 const pickLaunchers=()=>`<div class="list">${D.launchers.filter(l=>!l.used&&!D.pending.some(p=>p.kind===l.kind)).map(l=>`<label class="item">${glyph(l.name)}<span class="grow"><h3>${esc(l.name)}</h3><p>${DOES[l.how]}</p></span><input type="checkbox" data-pickl="${l.id}" ${S.picked.has(l.id)?"checked":""}></label>`).join("")}</div>`;
-const manageLaunchers=()=>{const many=D.launchers.length>1;return `<div class="list launchers">${D.launchers.map(l=>`<div class="item">${glyph(l.name)}<span class="grow"><h3>${esc(l.name)}</h3><p>${!l.used?`Gefunden, noch nicht eingerichtet. ${DOES[l.how]}`:`${l.default&&used().length>1?"Standard für „Spielen“. ":""}${l.found?`Version ${esc(l.version||"unbekannt")}${l.mismatch?", passt nicht zum Server":""}. ${l.how==="instance"?"Der Startbefehl":"Die Starthilfe"} sucht vor jedem Spielstart nach Updates.`:"Der Ordner ist nicht mehr da."}`}</p>${l.used?`<p class="mono">${esc(l.dir)}</p>`:""}</span>
+const manageLaunchers=()=>{const many=D.launchers.length>1;return `<div class="list launchers">${D.launchers.map(l=>`<div class="item">${glyph(l.name)}<span class="grow"><h3>${esc(l.name)}</h3><p>${!l.used?`Gefunden, noch nicht eingerichtet. ${DOES[l.how]}`:`${l.default&&used().length>1?"Standard für „Spielen“. ":""}${l.found?`Version ${esc(l.version||"unbekannt")}${l.mismatch?", passt nicht zum Server":""}. Die Starthilfe sucht vor jedem Spielstart nach Updates.`:"Der Ordner ist nicht mehr da."}`}</p>${l.used?`<p class="mono">${esc(l.dir)}</p>`:""}</span>
   <span class="acts">${!l.used?btn("addl","Einrichten",{id:l.id}):(l.default?"":btn("std","Als Standard",{id:l.id}))+(many&&l.found?btn("move","Umziehen",{id:l.id}):"")+(l.found?btn("show","Ordner öffnen",{path:l.dir}):"")+btn("dropl","Nicht mehr nutzen",{id:l.id})}</span></div>`).join("")}</div>`};
 const sw=(key,title,info)=>`<label class="item"><span class="grow"><h3>${title}</h3><p>${info}</p></span><input class="sw" type="checkbox" role="switch" data-set="${key}" ${D.settings[key]?"checked":""}></label>`;
 const field=(k,label,info,val,extra="")=>`<div class="item field"><label class="grow" for="f-${k}"><h3>${label}</h3>${info?`<p>${info}</p>`:""}</label><input id="f-${k}" data-conf="${k}" type="text" value="${esc(val)}" autocomplete="off" spellcheck="false" ${extra}></div>`;
@@ -125,8 +149,8 @@ const PAGE={
   setup(){
     if(!D.source)return hero("Modpack verbinden","Füge die Einladung ein, die du vom Admin bekommen hast. Mehr musst du nicht eintragen.",`<form id="invite" class="invite"><input type="text" id="inv" value="${esc(S.invite)}" placeholder="https://… oder github:…" aria-label="Einladung" aria-describedby="inve" autocomplete="off" spellcheck="false"><button class="btn main">Verbinden</button></form>`)+`<p class="remove" id="inve" role="alert">${esc(S.inviteErr)}</p>${problems()}`;
     const free=D.launchers.filter(l=>!l.used&&!D.pending.some(p=>p.kind===l.kind));
-    return hero("Psychose einrichten",`Version ${esc(D.pack?.version||"")} steht bereit. Deine anderen Welten und Modpacks bleiben unberührt.`,btn("install",setupLabel(),{},"main")+btn("adopt","Eigenen Ordner wählen"))+
-      (D.job?"":problems()+pending()+(free.length?`<section class="sec"><h2>${free.length===1?"Ein Launcher gefunden":`${free.length} Launcher gefunden`}</h2>${pickLaunchers()}</section>`:D.pending.length?"":`<p class="note">Kein Launcher gefunden. Installiere zuerst einen, zum Beispiel Prism, oder wähle deinen Spielordner selbst aus.</p>`));
+    return hero("Psychose einrichten",`Version ${esc(D.pack?.version||"")} steht bereit. Deine anderen Welten und Modpacks bleiben unberührt.`,`<button class="btn main" data-act="install" ${S.picked.size?"":"disabled"}>${esc(setupLabel())}</button>`+btn("adopt","Eigenen Ordner wählen"))+
+      (D.job?"":problems()+pending()+(free.length?`<section class="sec"><h2>${free.length===1?"Ein Launcher gefunden":"In welchem Launcher möchtest du spielen?"}</h2>${free.length>1?`<p class="soft">${free.length} Launcher gefunden. Du kannst später jederzeit umziehen.</p>`:""}${pickLaunchers()}</section>`:D.pending.length?"":`<p class="note">Kein Launcher gefunden. Installiere zuerst einen, zum Beispiel Prism, oder wähle deinen Spielordner selbst aus.</p>`));
   },
   home(){
     const s=std(),r=D.pack?.changelog[0],multi=used().length>1;
@@ -135,7 +159,7 @@ const PAGE={
     const top=D.waiting?hero("Update wartet auf Spielende",`Version ${esc(D.waiting)} wird installiert, sobald du Minecraft schließt.`,""):
       D.offline?hero("Du kannst spielen",`Version ${v} ist installiert. ${esc(D.offline)}`,play+btn("check","Erneut prüfen")):
       hero("Bereit zum Spielen",`Version ${v} ist installiert und startet im ${esc(s.name)}. ${s.skipped?"Du bist zurückgegangen, das nächste Update kommt wieder automatisch.":"Updates kommen automatisch."}`,play);
-    return top+server()+problems()+hints()+pending()+(r?`<section class="sec"><h2>Zuletzt geändert</h2>${release(r)}</section>`:"");
+    return top+gameServer()+server()+problems()+hints()+pending()+(r?`<section class="sec"><h2>Zuletzt geändert</h2>${release(r)}</section>`:"");
   },
   mods:()=>`<div class="head"><div><h1>Mods</h1><p class="sub">${S.role==="admin"?"Kategorien gelten für alle Spieler, ab der nächsten Veröffentlichung.":"Mods aus dem Pack bleiben automatisch aktuell. Eigene Mods fasst der Updater nie an."}</p></div></div>
     <div class="tools"><input type="search" id="q" placeholder="Mods suchen" aria-label="Mods suchen" value="${esc(S.q)}">${seg("side",[["all","Alle"],["client","Client"],["server","Server"]])}
@@ -192,6 +216,9 @@ const PAGE={
     <section class="sec"><h2>Modpack</h2><div class="list">
     ${field("minecraft","Minecraft","",a.minecraft)}${field("neoforge","NeoForge","Wird aus dem Launcher übernommen, wenn möglich.",a.neoforge)}
     ${field("include","Mitliefern","Ordner neben den Mods, mit Komma getrennt.",a.include.join(", "))}${field("exclude","Nie mitliefern","",a.exclude.join(", "))}</div></section>
+    <section class="sec"><h2>Minecraft-Server</h2><div class="list">
+    ${field("game.address","Adresse","Kommt bei allen in die Serverliste. Mit Port, wenn er nicht 25565 ist. Die Adresse ist im Pack öffentlich lesbar.",a.game.address,'placeholder="mc.example.de"')}${field("game.name","Name","So heißt er in der Serverliste.",a.game.name,'placeholder="Psychose"')}
+    ${field("game.restarts","Tägliche Neustarts",`Uhrzeiten mit Komma, zum Beispiel 04:00, 16:00. Zeitzone: ${esc(zone(a))}`,a.game.restarts.join(", "))}</div><p class="small soft" style="margin-top:.6rem">Gilt ab der nächsten Veröffentlichung.</p></section>
     <section class="sec"><h2>Fehlerberichte</h2><div class="list">${field("reports","Server für Berichte","Nur nötig, wenn das Pack bei GitHub liegt. Gilt ab der nächsten Veröffentlichung.",a.reports||"")}
     ${field("reports_token","Zugang dafür","","",`type="password"`)}</div></section>
     <div class="row-btn"><button class="btn main">Speichern</button></div></form>
@@ -220,7 +247,7 @@ function toast(title,text){
 /* ---------- Laden und Zeichnen ---------- */
 async function load(){
   D=await api.call("state");
-  if(!S.picked)S.picked=new Set(D.launchers.filter(l=>!l.used).slice(0,1).map(l=>l.id));
+  if(!S.picked)S.picked=new Set(D.launchers.filter((l,_,a)=>!l.used&&a.length===1).map(l=>l.id));
   for(const id of S.picked)if(!D.launchers.some(l=>l.id===id&&!l.used))S.picked.delete(id);
   if(isSetup()&&S.view!=="history")S.view="setup"; else if(!isSetup()&&S.view==="setup")S.view="home";
   if(S.view==="mods")S.mods=await api.call("mods");
@@ -248,7 +275,7 @@ let loading=null,again=false;
 /* Viele Meldungen auf einmal führen nur zu einer Abfrage. */
 function refresh(){
   if(loading){again=true;return loading}
-  return loading=(async()=>{do{again=false;await load();draw()}while(again)})().catch(fail).finally(()=>loading=null);
+  return loading=(async()=>{do{again=false;await load();draw();if(!S.server)askServer()}while(again)})().catch(fail).finally(()=>loading=null);
 }
 const say=t=>{$("#live").textContent="";requestAnimationFrame(()=>$("#live").textContent=t)};
 const msg=e=>typeof e==="string"?e:e?.message||String(e);
@@ -353,7 +380,7 @@ async function runCompare(){
 
 /* ---------- Aktionen ---------- */
 const ACT={
-  install:async b=>{const r=await call("setup",{ids:[...S.picked]},b);if(!isSetup()&&S.view==="setup")S.view="home";if(r.import.length)importNext(r.import);else toast("Fertig eingerichtet","Ab jetzt läuft alles von selbst.")},
+  install:async b=>{const r=await call("setup",{ids:[...S.picked]},b);if(!isSetup()&&S.view==="setup")S.view="home";if(r.import.length)importNext(r.import);else toast("Fertig eingerichtet","Ab jetzt läuft alles von selbst.");askServer()},
   addl:async b=>{const r=await call("setup",{ids:[b.dataset.id]},b);importNext(r.import)},
   adopt:async()=>{const [dir]=await api.pick("folder");if(dir){await call("adopt",{dir});toast("Ordner übernommen","Deine Welten, Einstellungen und eigenen Mods sind geblieben.")}},
   source:()=>{const d=dialog(`<form><h2>Modpack ändern</h2><p class="soft">Füge die neue Einladung vom Admin ein. Sie gilt für alle Launcher.</p><input type="text" name="inv" class="wide" aria-label="Einladung" autocomplete="off"><p class="remove small" role="alert"></p><div class="row-btn">${CLOSE}<button class="btn main">Verbinden</button></div></form>`,"Modpack ändern");
@@ -371,7 +398,7 @@ const ACT={
   ver:()=>{clearTimeout(tapTimer);tapTimer=setTimeout(()=>taps=0,1500);if(++taps>=5){taps=0;askCode()}},
   leave:()=>{S.role="player";S.admin=S.cmp=null;api.call("admin_lock").catch(()=>{});return go("home")},
   newcat:()=>{S.naming=true;mods();$("#newcat").focus()},
-  copy:async b=>{await navigator.clipboard.writeText(b.dataset.text);b.textContent="Kopiert";setTimeout(()=>b.textContent="Kopieren",1500)},
+  copy:async b=>{const t=b.textContent;if(t==="Kopiert")return;await navigator.clipboard.writeText(b.dataset.text);b.textContent="Kopiert";setTimeout(()=>b.textContent=t,1500)},
   compare:()=>runCompare(),
   srcFolder:async()=>{const [source]=await api.pick("folder");if(source){await api.call("admin_config",{source});await adminLoad(true)}},
   rule:async b=>{const {file,do:action}=b.dataset;
@@ -390,9 +417,13 @@ document.addEventListener("click",e=>{
   else if(d.pick){S[d.pick]=d.val;b.parentNode.querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",x===b));if(d.pick==="mode")look(true);else mods()}
 });
 document.addEventListener("submit",e=>{
-  if(e.target.id==="invite"){e.preventDefault();const b=$("button",e.target);S.inviteErr="";call("source",{invite:S.invite},b).catch(x=>{S.inviteErr=msg(x);draw()})}
+  if(e.target.id==="invite"){e.preventDefault();const b=$("button",e.target);S.inviteErr="";call("source",{invite:S.invite},b).then(async()=>{
+    // Bei genau einem Launcher gibt es nichts zu fragen
+    await load();if(isSetup()&&S.picked.size===1){draw();await ACT.install()}}).catch(x=>{S.inviteErr=msg(x);draw()})}
   if(e.target.id==="conf"){e.preventDefault();const v={},b=$(".main",e.target);b.disabled=true;
     for(const i of e.target.querySelectorAll("[data-conf]"))v[i.dataset.conf]=/clude$/.test(i.dataset.conf)?i.value.split(",").map(x=>x.trim()).filter(Boolean):i.value;
+    const list=x=>x.split(",").map(x=>x.trim()).filter(Boolean),g=k=>{const x=v["game."+k];delete v["game."+k];return x.trim()};
+    v.game={address:g("address"),name:g("name"),restarts:list(g("restarts")).map(t=>t.replace(/^(\d):/,"0$1:")),zone:zone(S.admin)};
     api.call("admin_config",v).then(()=>{toast("Gespeichert","Der Zugang ist mit deinem Code verschlüsselt.");last="";return adminLoad(true)}).catch(fail).finally(()=>b.disabled=false)}
 });
 document.addEventListener("input",e=>{const t=e.target;if(t.id==="q"){S.q=t.value;mods()}if(t.id==="notes")S.notes=t.value;if(t.id==="version")S.version=t.value;if(t.id==="inv")S.invite=t.value});
@@ -422,6 +453,6 @@ api.listen(e=>{
   else if(e.type==="changed")refresh();
   else if(e.type==="notice"&&document.hasFocus())toast(e.title,e.text);
 });
-refresh();
+refresh().then(askServer);
 /* Uhrzeiten und „läuft noch“ stimmen auch, wenn das Fenster lange offen war. */
-setInterval(()=>{if(!document.hidden)refresh()},30000);document.addEventListener("visibilitychange",()=>{if(!document.hidden)refresh()});
+setInterval(()=>{if(!document.hidden){refresh();askServer()}},30000);document.addEventListener("visibilitychange",()=>{if(!document.hidden){refresh();askServer()}});

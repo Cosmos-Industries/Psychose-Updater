@@ -28,6 +28,9 @@ pub struct State {
     /// Adresse des eigenen Servers, siehe `gameserver`
     #[serde(default)]
     pub reports: String,
+    /// Adresse, die der Updater in die Serverliste eingetragen hat
+    #[serde(default)]
+    pub listed: String,
     /// Mods, die auch der Server braucht
     #[serde(default)]
     pub shared: BTreeMap<String, crate::gameserver::Shared>,
@@ -85,6 +88,8 @@ pub struct Updater {
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Report {
+    /// neu in die Serverliste eingetragen
+    pub server: Option<String>,
     pub version: String,
     pub current: bool,
     /// absichtlich ausgelassen, weil der Spieler diese Version zurückgerollt hat
@@ -418,6 +423,21 @@ impl Updater {
         (state.highest, state.skipped) = (sequence, None);
         state.versions = r.versions.clone();
         state.reports = r.meta.reports.clone();
+        let g = &r.meta.game;
+        if self.side == Side::Client && !g.is_empty() && state.listed != g.address {
+            // Nur bei einer neuen Adresse: wer den Eintrag löscht, bekommt ihn nicht ständig wieder
+            let name = if g.name.is_empty() { "Psychose" } else { &g.name };
+            match crate::serverlist::add(&self.dir, &state.listed, name, &g.address) {
+                Ok(new) => {
+                    if new {
+                        progress(Step::new(format!("Trage den Server {} in die Serverliste ein", g.address)));
+                    }
+                    rep.server = new.then(|| g.address.clone());
+                    state.listed = g.address.clone();
+                }
+                Err(e) => progress(Step::new(format!("Server nicht eingetragen: {e:#}"))),
+            }
+        }
         state.shared = crate::gameserver::shared(r);
 
         if !ops.is_empty() {

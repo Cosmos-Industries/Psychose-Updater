@@ -1,5 +1,5 @@
 //! Vergleicht die lokale Instanz des Admins mit der letzten Version und veröffentlicht den neuen Stand.
-use crate::{http::{self, Method}, location::{Location, encode}, pack::*, sign, step::{Progress, Step}, util::*};
+use crate::{http::{self, Method}, location::{Location, encode}, pack::*, sign, status::GameServer, step::{Progress, Step}, util::*};
 use anyhow::{Context, Result, bail};
 use base64::{Engine, prelude::BASE64_STANDARD as B64};
 use ed25519_dalek::SigningKey;
@@ -30,6 +30,9 @@ pub struct Rules {
     /// Server mit `psychose serve`, der Fehlerberichte annimmt. Nur nötig, wenn das Pack selbst woanders liegt.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reports: String,
+    /// Minecraft-Server der Gruppe, die Adresse ist im Pack öffentlich lesbar
+    #[serde(default, skip_serializing_if = "GameServer::is_empty")]
+    pub server: GameServer,
     #[serde(default, rename = "mod")]
     pub mods: Vec<ModRule>,
 }
@@ -354,7 +357,7 @@ pub fn plan(d: &Draft, target: &Target, key: &SigningKey) -> Result<Plan> {
     let previous = before.as_ref().map(|l| l.version.clone());
     let (mut files, mut index, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
     let versions: BTreeMap<String, String> = [("minecraft", &d.rules.minecraft), ("neoforge", &d.rules.neoforge)].into_iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
-    let mut meta = Meta { versions: versions.clone(), reports: d.rules.reports.clone(), ..Default::default() };
+    let mut meta = Meta { versions: versions.clone(), reports: d.rules.reports.clone(), game: d.rules.server.clone(), ..Default::default() };
 
     let mut jars = Vec::new();
     for e in fs::read_dir(d.source.join("mods")).with_context(|| format!("In {} gibt es keinen Ordner mods", d.source.display()))? {
@@ -497,6 +500,15 @@ fn diff(old: &Meta, new: &Meta) -> Vec<Change> {
     let mut add = |kind, text| out.push(Change { kind, text });
     if old.reports != new.reports && !(old.changelog.is_empty() && new.reports.is_empty()) {
         add(Kind::Change, if new.reports.is_empty() { "Fehlerberichte abgeschaltet".into() } else { format!("Fehlerberichte gehen an {}", new.reports) });
+    }
+    if old.game.address != new.game.address {
+        add(Kind::Change, if new.game.is_empty() { "Server entfernt".into() } else { format!("Serveradresse: {}", new.game.address) });
+    }
+    if old.game.restarts != new.game.restarts {
+        add(Kind::Change, if new.game.restarts.is_empty() { "Keine festen Neustarts mehr".into() } else { format!("Der Server startet täglich neu: {}", new.game.restarts.join(", ")) });
+    }
+    if (&old.game.name, &old.game.zone) != (&new.game.name, &new.game.zone) && old.game.address == new.game.address && old.game.restarts == new.game.restarts {
+        add(Kind::Change, "Angaben zum Server".into());
     }
     for (k, name) in [("minecraft", "Minecraft"), ("neoforge", "NeoForge")] {
         if let (Some(o), Some(n)) = (old.versions.get(k), new.versions.get(k))

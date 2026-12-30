@@ -1,5 +1,5 @@
 //! Admin-Bereich der App: Schlüssel entsperren, Instanz vergleichen, veröffentlichen.
-use crate::{engine::{Engine, parse_invite}, history, http, launchers::*, location::Location, pack::Change, publish::*, sign, step::Step, update::read_json, util::*};
+use crate::{engine::{Engine, parse_invite}, history, http, launchers::*, location::Location, pack::Change, publish::*, sign, status::GameServer, step::Step, update::read_json, util::*};
 use anyhow::{Context, Result, bail};
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -272,7 +272,7 @@ impl Engine {
         let invite = (!c.to.is_empty()).then(|| Engine::invite(&c.to, &keys));
         let server = (!c.to.is_empty()).then(|| format!("psychose update --side server --dir /pfad/zum/server --from {} --key {}", c.to, keys.iter().cloned().collect::<Vec<_>>().join(",")));
         Ok(json!({"public": public, "source": c.source, "to": c.to, "folder": c.folder, "token": self.token()?.is_some(), "sources": list,
-            "minecraft": r.minecraft, "neoforge": r.neoforge, "reports": r.reports, "include": r.include, "exclude": r.exclude, "invite": invite, "server": server,
+            "minecraft": r.minecraft, "neoforge": r.neoforge, "reports": r.reports, "game": r.server, "include": r.include, "exclude": r.exclude, "invite": invite, "server": server,
             "key_file": self.key_file(), "rules_file": self.admin_dir().join("pack-regeln.toml")}))
     }
 
@@ -285,6 +285,7 @@ impl Engine {
             token: Option<String>,
             reports: Option<String>,
             reports_token: Option<String>,
+            game: Option<GameServer>,
             minecraft: Option<String>,
             neoforge: Option<String>,
             include: Option<Vec<String>>,
@@ -317,6 +318,11 @@ impl Engine {
                 let _ = fs::remove_file(self.admin_dir().join("berichte.txt"));
             }
             r.reports = t;
+        }
+        if let Some(mut g) = a.game {
+            g.address = g.address.trim().into();
+            g.check()?;
+            r.server = g;
         }
         r.minecraft = a.minecraft.unwrap_or(r.minecraft);
         r.neoforge = a.neoforge.unwrap_or(r.neoforge);

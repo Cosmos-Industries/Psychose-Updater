@@ -42,6 +42,7 @@ nav .pill{position:absolute;left:0;top:0;width:100%;height:2.25rem;background:va
 #status b,#status small{display:block;font-size:.8125rem;line-height:1.35}#status b{font-weight:600}
 #status small{color:var(--soft);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;min-height:2.7em}
 .dot{width:.6rem;height:.6rem;border-radius:50%;margin-top:.3rem;background:var(--add)}
+.item>.dot{margin:0;flex:none}.dot[data-kind=busy]{background:var(--accent);animation:pulse 1.4s ease-in-out infinite}.dot[data-kind=wait]{background:var(--change)}.dot[data-kind=bad]{background:var(--remove)}
 [data-kind=busy] .dot{background:var(--accent);animation:pulse 1.4s ease-in-out infinite}[data-kind=wait] .dot{background:var(--change)}[data-kind=bad] .dot{background:var(--remove)}
 @keyframes pulse{50%{opacity:.35}}
 #status .bar{grid-column:1/-1;height:3px;margin:.35rem 0 0;opacity:0}#status[data-kind=busy] .bar{opacity:1}#status .bar i{transition:transform .25s ease-out}
