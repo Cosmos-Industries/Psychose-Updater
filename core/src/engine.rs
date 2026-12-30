@@ -1,5 +1,5 @@
 //! Steuerung der App: ein Befehl mit JSON rein, JSON raus. Läuft ohne Fenster und ist deshalb vollständig testbar.
-use crate::{admin::Admin, history, http, launchers::*, location::Location, pack::{Entry, Latest, Release, Side}, play, problem::{self, Fix, Problem, Source}, report, setup::*, step::Step, transfer::What, update::{Report, game_running, mod_field, read_json}, util::*};
+use crate::{gameserver::{Want, mismatch, want}, admin::Admin, history, http, launchers::*, location::Location, pack::{Entry, Latest, Release, Side}, play, problem::{self, Fix, Problem, Source}, report, setup::*, step::Step, transfer::What, update::{Report, game_running, mod_field, read_json}, util::*};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -94,7 +94,12 @@ struct Live {
     /// letzter Fehler je Spielordner
     problems: BTreeMap<PathBuf, String>,
     hints: BTreeMap<PathBuf, String>,
+    /// passende Version je Spielordner und der zuletzt gemeldete Hinweis
+    wants: BTreeMap<PathBuf, (Want, Option<String>)>,
 }
+
+/// Neuester Stand je Speicherort
+type Sources = BTreeMap<String, Result<(Location, Latest, Option<Release>)>>;
 
 pub struct Engine {
     pub dirs: Dirs,
@@ -345,6 +350,7 @@ impl Engine {
             list.push(json!({"id": install_id(i), "kind": i.launcher, "name": i.launcher.name(), "how": how(i.launcher), "used": true, "default": n == 0,
                 "dir": i.dir, "found": i.dir.is_dir(), "version": st.as_ref().map(|s| s.version.clone()), "sequence": st.as_ref().map(|s| s.sequence),
                 "skipped": st.as_ref().is_some_and(|s| s.skipped.is_some()), "previous": u.previous(),
+                "mismatch": live.wants.get(&i.dir).and_then(|w| mismatch(st.as_ref()?, &w.0)),
                 "problem": live.problems.get(&i.dir), "hint": live.hints.get(&i.dir)}));
         }
         for l in self.dirs.detect() {
@@ -359,7 +365,7 @@ impl Engine {
         Ok(json!({
             "app": env!("CARGO_PKG_VERSION"), "source": quelle.map(|q| q.from), "launchers": list, "pending": pending, "pack": pack,
             "settings": {"background": s.background, "notify": s.notify}, "job": live.job, "checked": live.checked, "next": live.next,
-            "problems": problem::list(&self.dirs), "offline": live.offline, "waiting": live.waiting, "data": self.dirs.app,
+            "problems": problem::list(&self.dirs), "offline": live.offline, "waiting": live.waiting, "admin": self.has_admin(), "data": self.dirs.app,
         }))
     }
 
@@ -557,7 +563,7 @@ impl Engine {
         let main = self.quelle();
         let installs: Vec<(Install, Quelle)> = self.dirs.registry().map(|r| r.installs).unwrap_or_default().into_iter()
             .filter_map(|i| Quelle::read(&i.dir).ok().filter(|q| !q.paused).map(|q| (i, q))).collect();
-        let mut sources: BTreeMap<String, Result<(Location, Latest, Option<Release>)>> = BTreeMap::new();
+        let mut sources: Sources = BTreeMap::new();
         for q in main.iter().chain(installs.iter().map(|(_, q)| q)) {
             if !sources.contains_key(&q.from) {
                 sources.insert(q.from.clone(), self.load(q));
@@ -597,6 +603,7 @@ impl Engine {
             need.push((i, u, from, latest, release, new));
         }
         if need.is_empty() {
+            self.match_server(&installs, &sources);
             return self.changed();
         }
         let title = match need.iter().find(|n| n.5) {
@@ -634,6 +641,29 @@ impl Engine {
             let n = self.pack().and_then(|p| p.changelog.first().map(|c| c.changes.len())).unwrap_or(0);
             let text = if n == 1 { "Eine Änderung".into() } else { format!("{n} Änderungen") };
             self.notify(format!("Psychose ist auf Version {}", r.version), format!("Aktualisiert {place}. {text}."));
+        }
+        self.match_server(&installs, &sources);
+        self.changed();
+    }
+
+    /// Passt jede Installation zum Minecraft-Server? Ein neuer Unterschied wird einmal gemeldet.
+    fn match_server(&self, installs: &[(Install, Quelle)], sources: &Sources) {
+        let mut wants = BTreeMap::new();
+        let mut news = None;
+        for (i, q) in installs {
+            let (Ok(from), Ok(Some(st))) = (q.from.parse(), updater(&self.dirs, &i.dir, &[]).state()) else { continue };
+            let latest = sources.get(&q.from).and_then(|r| r.as_ref().ok()).map(|r| &r.1);
+            let Some(w) = want(&from, &st.reports, st.sequence, latest) else { continue };
+            let text = mismatch(&st, &w);
+            let before = self.live().wants.get(&i.dir).and_then(|w| w.1.clone());
+            if text.is_some() && text != before {
+                news = text.clone();
+            }
+            wants.insert(i.dir.clone(), (w, text));
+        }
+        self.live().wants = wants;
+        if let Some(t) = news {
+            self.notify("Deine Mods passen nicht zum Server", t);
         }
     }
 

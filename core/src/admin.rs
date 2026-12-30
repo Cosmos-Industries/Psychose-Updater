@@ -87,6 +87,9 @@ impl Engine {
     fn key_file(&self) -> PathBuf {
         self.admin_dir().join("admin.key.json")
     }
+    pub(crate) fn has_admin(&self) -> bool {
+        self.key_file().is_file()
+    }
     fn conf(&self) -> Result<Conf> {
         Ok(read_json(&self.admin_dir().join("veroeffentlichen.json"))?.unwrap_or_default())
     }

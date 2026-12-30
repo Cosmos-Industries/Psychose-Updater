@@ -1074,3 +1074,56 @@ fn fehler_erklaeren_und_vergessen() {
     let r = a.call("report", json!({"id": p["id"], "text": "Bericht"})).unwrap();
     assert!(r["sent"] == false && text(Path::new(r["file"].as_str().unwrap())) == "Bericht", "{r}");
 }
+
+/// Hinweis nur bei Mods, die Client und Server brauchen. Gesperrt wird nichts.
+#[test]
+fn version_passt_zum_server() {
+    use psychose::gameserver::{Running, announce};
+    let w = World::new("server");
+    w.publish("1");
+    let d = w.dirs();
+    prism(&d);
+    let (a, ev) = app(&w, &d);
+    a.call("source", einladung(&w)).unwrap();
+    a.call("setup", json!({"ids": [launcher(&a, "prism")["id"]]})).unwrap();
+    let base = w.quelle().from;
+    let wrong = || launcher(&a, "prism")["mismatch"].as_str().unwrap_or("").to_string();
+    let server = Updater { dir: w.tmp.path().join("mc"), side: Side::Server, ..w.updater() };
+    fs::create_dir_all(&server.dir).unwrap();
+    let restart = || {
+        server.update(&w.at, &BTreeMap::new(), false, &|_| {}).unwrap();
+        let s = server.state().unwrap().unwrap();
+        let run = Running { version: s.version, sequence: s.sequence, mods: s.shared };
+        assert!(announce(&base, "falsch", &run).is_err());
+        announce(&base, TOKEN, &run).unwrap();
+    };
+    a.refresh();
+    assert_eq!(wrong(), "", "ohne Meldung gilt die neueste Version");
+    restart();
+
+    // Nur eine Config ist neu: kein Hinweis, obwohl der Server noch Version 1 hat
+    put(&w.src("config/neu.toml"), "a = 1");
+    w.publish("2");
+    a.refresh();
+    assert_eq!((&launcher(&a, "prism")["version"], wrong().as_str()), (&json!("2"), ""));
+
+    // Eine gemeinsame Mod ist neu: Hinweis mit Namen, nur eine Benachrichtigung
+    fs::remove_file(w.src("mods/create-1.jar")).unwrap();
+    w.jar("create-2.jar", "Create", "2");
+    w.publish("3");
+    a.refresh();
+    a.refresh();
+    let t = wrong();
+    assert!(t.contains("Create (du 2, Server 1)") && t.contains("Einzelspieler geht") && t.contains("Der Server braucht"), "{t}");
+    assert_eq!(ev.lock().unwrap().iter().filter(|e| matches!(e, Event::Notice { title, .. } if title.contains("passen nicht"))).count(), 1);
+    restart();
+    a.refresh();
+    assert_eq!(wrong(), "");
+
+    // Der Spieler geht zurück
+    a.call("rollback", json!({})).unwrap();
+    a.refresh();
+    assert!(wrong().contains("Mit dem Update passt es wieder"), "{}", wrong());
+    a.call("repair", json!({})).unwrap();
+    assert_eq!(wrong(), "");
+}

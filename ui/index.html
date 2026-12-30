@@ -12,17 +12,13 @@
     <div class="brand"><span class="glyph" id="brand"></span><span><b>Psychose</b><small>Season 4</small></span></div>
     <nav id="nav" aria-label="Bereiche"></nav>
     <button class="btn leave" data-act="leave" hidden>Admin beenden</button>
-    <label class="demo">Prototyp, Beispieldaten
-      <select id="demo" aria-label="Zustand des Prototyps">
-        <option value="setup">Erster Start</option><option value="update">Update kommt an</option><option value="waiting">Minecraft läuft</option>
-        <option value="ready">Alles aktuell</option><option value="offline">Offline</option>
-      </select></label>
+    <button id="status" aria-live="off"><span class="dot"></span><span class="grow"><b></b><small></small></span><span class="bar"><i></i></span></button>
   </aside>
   <main id="main" tabindex="-1"></main>
 </div>
 <div id="toasts"></div>
 <div id="live" class="sr" aria-live="polite"></div>
-<script src="data.js"></script>
+<script src="demo.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -527,7 +527,7 @@ fn diff(old: &Meta, new: &Meta) -> Vec<Change> {
         }
     }
     if !configs.is_empty() || old.force != new.force {
-        add(Kind::Change, format!("Einstellungen: {} Dateien", configs.len().max(1)));
+        add(Kind::Change, if configs.len() > 1 { format!("Einstellungen: {} Dateien", configs.len()) } else { "Einstellungen: eine Datei".into() });
     }
     out.sort_by_key(|c| c.kind as u8);
     out

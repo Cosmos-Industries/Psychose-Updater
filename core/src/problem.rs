@@ -166,7 +166,7 @@ fn jars(u: &Updater) -> BTreeMap<String, (String, bool)> {
 
 fn blame(id: &str, mods: &BTreeMap<String, (String, bool)>, why: &str) -> Found {
     match mods.get(id) {
-        Some((path, true)) => Found { fix: Some(Fix::Disable { path: path.clone() }), harmless: true, ..found(format!("{why} Es ist eine Mod, die du selbst hinzugefügt hast: {path}"), "Schalte sie aus und starte noch einmal.") },
+        Some((path, true)) => Found { fix: Some(Fix::Disable { path: path.clone() }), harmless: true, ..found(format!("{why} Es ist eine Mod, die du selbst hinzugefügt hast: {path}."), "Schalte sie aus und starte noch einmal.") },
         _ => found(why, "Die Mod gehört zum Pack. Schick dem Admin einen Bericht."),
     }
 }
@@ -211,7 +211,7 @@ fn analyse(text: &str, u: &Updater) -> Found {
     if has("UnsupportedClassVersionError") || has("compiled by a more recent version of the Java Runtime") {
         return own(found("Minecraft wurde mit einer zu alten Java-Version gestartet.", "Stelle im Launcher Java 21 ein oder lass ihn Java selbst auswählen."));
     }
-    let driver = ["nvoglv", "atio", "ig9icd", "ig11icd", "igxelp", "ig75icd", "libGLX", "_dri.so", "amdvlk"];
+    let driver = ["nvoglv", "atio", "ig9icd", "ig11icd", "igxelp", "ig75icd", "libGLX", "_dri.so", "libgallium", "amdvlk"];
     let frame = text.lines().skip_while(|l| !l.contains("Problematic frame")).nth(1).unwrap_or("");
     if ["GLFW error 65542", "GLFW error 65543", "Pixel format not accelerated", "does not appear to support OpenGL"].iter().any(|w| has(w)) || driver.iter().any(|d| frame.contains(d)) {
         return own(found("Der Grafiktreiber hat Minecraft beendet oder unterstützt es nicht.", "Aktualisiere den Treiber deiner Grafikkarte und starte den Computer neu."));
@@ -237,7 +237,7 @@ pub fn explain_crash(i: &Install, u: &Updater, log: PathBuf, text: &str) -> Prob
     // Kurz nach einem Update ist die vorherige Version ein guter Ausweg
     let fresh = now().saturating_sub(mtime(&u.own("undo.json")) / 1000) < 2 * 86400;
     if f.fix.is_none() && !f.harmless && fresh && u.previous().is_some() {
-        f.help += " Bis dahin kannst du zur vorherigen Version zurück.";
+        f.help += " Bis dahin kannst du zur vorherigen Version zurück, auf den Server kommst du damit vielleicht nicht.";
         f.fix = Some(Fix::Rollback);
     }
     let title = if text.contains("---- Minecraft Crash Report") || log.extension().is_some_and(|x| x == "log") && !log.ends_with("latest.log") { "Minecraft ist abgestürzt" } else { "Minecraft konnte nicht laden" };

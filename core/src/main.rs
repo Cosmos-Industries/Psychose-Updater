@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use psychose::{problem, publish, history, launchers::*, location::Location, pack::Side, publish::*, serve::Host, setup::*, sign, step::Step, transfer::What, update::{Report, Updater}};
+use psychose::{gameserver, problem, publish, history, launchers::*, location::Location, pack::Side, publish::*, serve::Host, setup::*, sign, step::Step, transfer::What, update::{Report, Updater}};
 use std::{collections::BTreeMap, io::{IsTerminal, Write}, path::{Path, PathBuf}, sync::Mutex, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 /// Psychose Updater
@@ -320,17 +320,29 @@ fn run(cli: Cli) -> Result<()> {
                 println!("Beim letzten Mal: {}. {} {}", p.title, p.cause, p.help);
                 problem::add(dirs, p)?;
             }
-            let res = q.from.parse().and_then(|l| u.update(&l, &BTreeMap::new(), false, &show));
+            let from: Location = q.from.parse()?;
+            let res = Ok(&from).and_then(|l| u.update(l, &BTreeMap::new(), false, &show));
+            // Hinweis, wenn wichtige Mods nicht zum Server passen. Das Spiel startet trotzdem.
+            let note = || -> Result<Option<String>> {
+                let Some(st) = u.state()? else { return Ok(None) };
+                let latest = from.latest(&q.keys).ok();
+                let m = gameserver::want(&from, &st.reports, st.sequence, latest.as_ref()).and_then(|w| gameserver::mismatch(&st, &w));
+                m.iter().for_each(|m| println!("Hinweis: {m}"));
+                Ok(m)
+            };
             match res {
                 Ok(r) => {
                     problem::solved(dirs, &dir);
                     let hint = after(dirs, &dir, &r)?;
-                    if let Some(neo) = in_game
-                        && u.needs_restart(&r, &neo)
+                    if let Some(neo) = &in_game
+                        && u.needs_restart(&r, neo)
                     {
                         // Die letzte Zeile zeigt die Starthilfe dem Spieler
                         println!("Version {} ist installiert. {}", r.version, hint.unwrap_or("Bitte starte Minecraft noch einmal.".into()));
                         std::process::exit(3);
+                    }
+                    if note()?.is_some() && in_game.is_some() {
+                        std::process::exit(4);
                     }
                 }
                 Err(e) if u.state()?.is_some() => {
@@ -340,6 +352,7 @@ fn run(cli: Cli) -> Result<()> {
                     let known = dirs.registry()?.installs.into_iter().find(|i| i.dir == dir);
                     let harmless = p.harmless;
                     let new = problem::add(dirs, problem::Problem { dir, launcher: known.map_or("Eigener Ordner", |i| i.launcher.name()).into(), ..p })?;
+                    note()?;
                     if in_game.is_some() && !harmless && new {
                         std::process::exit(4); // die Starthilfe zeigt die letzte Zeile, dann geht es weiter
                     }
@@ -379,6 +392,20 @@ fn run(cli: Cli) -> Result<()> {
             };
             let u = Updater { dir, cache: dirs.cache(), side, keys };
             report(&u.update(&from, &choices, repair, &show)?);
+            if let Side::Server = side
+                && let Some(st) = u.state()?
+                && let Some(base) = gameserver::base(&from, &st.reports)
+            {
+                // Ein GitHub-Token gehört nicht auf den eigenen Server
+                match std::env::var("PSYCHOSE_TOKEN").ok().filter(|t| !t.starts_with("gh") && !t.starts_with("github_")) {
+                    None => println!("Hinweis: Ohne PSYCHOSE_TOKEN erfahren die Spieler nicht, ob ihre Mods zum Server passen."),
+                    // Der Minecraft-Server startet auch dann, wenn die Meldung nicht ankommt
+                    Some(t) => match gameserver::announce(&base, &t, &gameserver::Running { version: st.version, sequence: st.sequence, mods: st.shared }) {
+                        Ok(()) => println!("Version gemeldet, Spieler sehen einen Hinweis, wenn ihre Mods nicht passen."),
+                        Err(e) => eprintln!("Version nicht gemeldet: {e:#}"),
+                    },
+                }
+            }
         }
         Cmd::Rollback { dir } => {
             let u = Updater { dir, cache: PathBuf::new(), side: Side::Client, keys: vec![] };

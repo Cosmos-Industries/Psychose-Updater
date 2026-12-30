@@ -1,6 +1,6 @@
 # Konzept: Psychose Updater
 
-Stand: `ui/` ist ein klickbarer Prototyp mit Beispieldaten. `core/` ist der echte Kern mit Befehlen für die Kommandozeile, mit Launcher-Erkennung, Einrichtung und Umzug, aber noch ohne Verbindung zur Oberfläche.
+Stand: Die App (`app/` und `ui/`) ist mit dem Kern (`core/`) verbunden. Unter Linux ist sie mit einem eigenen Pack-Server durchgespielt. Windows und echte Launcher fehlen noch.
 
 ## Ziel
 
@@ -20,7 +20,7 @@ packwiz liefert das Format, die App liest es selbst. Deshalb braucht es weder Pr
 
 ## Spieler
 
-1. App öffnen. Die Pack-Adresse ist eingebaut.
+1. App öffnen und die Einladung des Admins einfügen. Sie lässt sich auch fest einbauen.
 2. Launcher werden gefunden, der zuletzt benutzte ist vorausgewählt.
 3. Ein Klick legt eine eigene Instanz an, installiert NeoForge und lädt die Mods.
 4. Danach passiert alles von selbst: Updates werden im Hintergrund geladen und installiert, anschließend kommt eine Benachrichtigung mit Link zum Changelog.
@@ -29,8 +29,22 @@ packwiz liefert das Format, die App liest es selbst. Deshalb braucht es weder Pr
 
 - Die App startet auf Wunsch mit dem Computer und prüft regelmäßig. Ist sie aus, wird beim Öffnen oder beim Spielstart aktualisiert.
 - Läuft Minecraft, wird nur geladen. Installiert wird erst nach dem Spielende.
+- **Passt es zum Server?** Weicht eine Mod ab, die auch der Server braucht, kommt vor dem Spiel ein Hinweis mit den Namen. Das Spiel startet trotzdem.
+- **Alles ist nachlesbar.** Eine Statuszeile zeigt immer, was gerade passiert, wann zuletzt geprüft wurde und wann wieder. Der „Verlauf“ listet jede Änderung an Dateien und Launchern.
 - Es wird nichts gefragt. Nur bei einem Problem, das der Spieler lösen muss (zum Beispiel kein Speicherplatz), sagt die Benachrichtigung, was zu tun ist. Die alte Version bleibt dann spielbar.
 - Die Benachrichtigung lässt sich abschalten, der Changelog bleibt immer lesbar.
+
+### Start zusammen mit Minecraft
+
+Prism und MultiMC rufen den Updater über ihren Startbefehl auf. In allen anderen Launchern macht das die **Starthilfe**, eine kleine Datei im Mods-Ordner (`core/helfer/`). NeoForge ruft sie auf, bevor es die Mods einliest. Neue Mods gelten deshalb noch im selben Start. Nur nach einer neuen NeoForge-Version muss Minecraft einmal neu gestartet werden.
+
+Danach beendet sich der Updater. Nur wer „Im Hintergrund aktuell halten“ eingeschaltet lässt, behält die App im Infobereich.
+
+### Wenn etwas nicht klappt
+
+- Der Updater sucht die Ursache selbst: Netz, Speicherplatz, gesperrte Dateien, beschädigte Dateien, Absturzberichte und Ladefehler von Minecraft. Er sagt, was los ist, und bietet wenn möglich eine Lösung an, zum Beispiel eine eigene Mod ausschalten.
+- Mit „Fehler melden“ geht ein Bericht mit Log an den Admin. Der Spieler sieht den Text vorher. Zugangsdaten, Benutzername und IP-Adressen werden entfernt. Von selbst wird nichts gesendet.
+- Stürzt der Updater selbst ab, gilt dasselbe beim nächsten Start.
 
 ### Launcher
 
@@ -40,21 +54,21 @@ Recherche-Stand: 30. Dezember 2026.
 |---|---|---|---|
 | Prism Launcher | Instanz wird direkt angelegt | ja, wird eingetragen | Quellcode, Datei mit Qt gelesen |
 | MultiMC | Instanz wird direkt angelegt | ja, wird eingetragen | gleiches Format wie Prism, ungeprüft |
-| Minecraft Launcher | NeoForge und Profil werden angelegt | nein | echter NeoForge-Installer |
-| Modrinth App | einmal `.mrpack` importieren | möglich, Spieler trägt den Befehl ein | Quellcode |
-| NoRisk Client | einmal `.mrpack` importieren | möglich, Spieler trägt den Befehl ein | Quellcode |
-| ATLauncher, GDLauncher | einmal `.mrpack` importieren | möglich, Spieler trägt den Befehl ein | Quellcode |
-| CurseForge | einmal `.zip` importieren | nichts gefunden | [Hilfe des Herstellers](https://support.curseforge.com/support/solutions/articles/9000218572-minecraft-getting-started) |
-| Dawn (früher Feather) | einmal `.mrpack` importieren | nichts gefunden | [Hilfe des Herstellers](https://dawn.gg/minecraft-modpacks), Ordner unter Windows unbekannt |
+| Minecraft Launcher | NeoForge und Profil werden angelegt | ja, Starthilfe | echter NeoForge-Installer |
+| Modrinth App | einmal `.mrpack` importieren | ja, Starthilfe | Quellcode |
+| NoRisk Client | einmal `.mrpack` importieren | ja, Starthilfe | Quellcode |
+| ATLauncher, GDLauncher | einmal `.mrpack` importieren | ja, Starthilfe | Quellcode |
+| CurseForge | einmal `.zip` importieren | ja, Starthilfe | [Hilfe des Herstellers](https://support.curseforge.com/support/solutions/articles/9000218572-minecraft-getting-started) |
+| Dawn (früher Feather) | einmal `.mrpack` importieren | ja, Starthilfe | [Hilfe des Herstellers](https://dawn.gg/minecraft-modpacks), Ordner unter Windows unbekannt |
 
-„Quellcode“ heißt: Ordner und Format dort nachgesehen, aber noch nicht im laufenden Launcher ausprobiert.
+Die Starthilfe ist mit echtem NeoForge 21.1.200 geprüft, aber in keinem dieser Launcher. „Quellcode“ heißt: Ordner und Format dort nachgesehen, aber noch nicht im laufenden Launcher ausprobiert.
 
 - **Feather** wurde übernommen und verweist auf [Dawn](https://feathermc.com). Dawn unterstützt laut [eigener Seite](https://dawn.gg/minecraft-mod-launcher) NeoForge, der Dawn-Client selbst läuft in NeoForge-Profilen aber noch nicht mit. Linux ist dort experimentell. Alte Feather-Installationen werden erkannt und bekommen einen Hinweis.
 - **NoRisk** unterstützt NeoForge-Profile und importiert `.mrpack`. Das Pack zuerst ohne die NoRisk-Mods einrichten, das vermeidet Konflikte.
 - **ATLauncher, GDLauncher und MultiMC** tauchen in den meisten Launcher-Vergleichen 2026 auf. Belastbare Nutzerzahlen gibt es laut [Vergleich](https://sekin.in/best-minecraft-launchers-for-modding-in-2026-prism-modrinth-curseforge-and-more) nicht, deshalb am besten in der Gruppe fragen.
 - **Nicht geplant:** Lunar und Badlion (für PvP, keine freien NeoForge-Packs), FTB App (nur eigene Packs), Technic (kaum noch genutzt), PolyMC, TLauncher.
 
-Die Import-Datei enthält nur die Minecraft- und NeoForge-Version. Der Updater erkennt die neue Instanz daran und lädt dann die Mods selbst. Wird ein Launcher nicht gefunden, lässt sich der Spielordner von Hand wählen. Ohne Update beim Start prüft die App im Hintergrund oder über den Knopf „Spielen“.
+Die Import-Datei enthält nur die Minecraft- und NeoForge-Version. Der Updater erkennt die neue Instanz daran und lädt dann die Mods selbst. Wird ein Launcher nicht gefunden, lässt sich der Spielordner von Hand wählen.
 
 ### Mehrere Launcher und Umzug
 
@@ -67,7 +81,7 @@ Die Import-Datei enthält nur die Minecraft- und NeoForge-Version. Der Updater e
 
 ### Aussehen
 
-Helligkeit (System, Hell, Dunkel) und Farbthema sind getrennt wählbar: Kupfer, Violett, Blau, Grün, Rot, Orange, Pink, Graphit. Ein Thema besteht nur aus Farbton und Farbstärke in `ui/data.js`. „Neu“, „Aktualisiert“ und „Entfernt“ behalten in jedem Thema ihre Farben.
+Helligkeit (System, Hell, Dunkel) und Farbthema sind getrennt wählbar: Kupfer, Violett, Blau, Grün, Rot, Orange, Pink, Graphit. Ein Thema besteht nur aus Farbton und Farbstärke in `ui/app.js`. „Neu“, „Aktualisiert“ und „Entfernt“ behalten in jedem Thema ihre Farben.
 
 ### Regeln für Dateien
 
@@ -116,6 +130,6 @@ Die Spieler laden vom veröffentlichten Stand, nicht direkt vom PC des Admins. D
 
 1. Kern: packwiz lesen, vergleichen, laden, prüfen, zurückrollen, veröffentlichen, Server-Befehl. Mit Tests. **Fertig.**
 2. Launcher erkennen, einrichten, umziehen. **Fertig, Test in echten Launchern steht aus.**
-3. Oberfläche an den Kern anschließen.
-4. Admin-Ansicht an Vergleich und Veröffentlichen anschließen.
+3. Oberfläche und Admin-Ansicht an den Kern anschließen. **Fertig, Test unter Windows steht aus.**
+4. Fehler erklären und an den Admin melden. **Fertig.**
 5. Selbst-Update der App, Discord-Nachricht.

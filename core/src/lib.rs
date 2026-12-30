@@ -1,6 +1,7 @@
 //! Kern des Psychose Updaters: Pack lesen, vergleichen, laden, prüfen, zurückrollen, veröffentlichen.
 pub mod admin;
 pub mod engine;
+pub mod gameserver;
 pub mod history;
 pub mod http;
 pub mod location;

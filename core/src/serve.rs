@@ -1,6 +1,6 @@
 //! Kleiner Webserver für den eigenen Speicherort: liefert das Pack aus und nimmt Veröffentlichungen an.
 //! Gedacht hinter einem Reverse Proxy (Caddy, nginx), der https übernimmt.
-use crate::{location::decode, report::MAX as MAX_REPORT, sign, util::*};
+use crate::{gameserver::{self, Running}, location::decode, report::MAX as MAX_REPORT, sign, util::*};
 use anyhow::{Context, Result, anyhow, bail};
 use std::{fs, io::Read, net::SocketAddr, path::PathBuf, sync::{Arc, Mutex}, time::{Duration, Instant, UNIX_EPOCH}};
 use tiny_http::{Header, Method, Request, Response, Server};
@@ -55,6 +55,11 @@ impl Host {
             let _ = rq.respond(Response::from_string(text).with_status_code(code));
             return;
         }
+        if path == "server" {
+            let (code, text) = self.game(&mut rq).unwrap_or_else(|e| (400, format!("{e:#}")));
+            let _ = rq.respond(Response::from_string(text).with_status_code(code).with_header(Header::from_bytes("Cache-Control", "no-store").unwrap()));
+            return;
+        }
         let allowed = |p: &str| p == "latest.json" || p.starts_with("versions/") || p.starts_with("files/");
         let path = decode(&path).ok().filter(|p| allowed(p));
         let res = match (rq.method().clone(), path) {
@@ -79,6 +84,24 @@ impl Host {
             _ => (404, "Nicht gefunden".into()),
         };
         let _ = rq.respond(Response::from_string(res.1).with_status_code(res.0));
+    }
+
+    /// Version, die auf dem Minecraft-Server läuft: lesen darf jeder, melden nur wer den Zugang hat.
+    fn game(&self, rq: &mut Request) -> Result<(u16, String)> {
+        let file = self.dir.join("server.json");
+        match rq.method() {
+            Method::Get => Ok(fs::read_to_string(file).map_or((404, "Noch keine Meldung".into()), |t| (200, t))),
+            Method::Put if !self.authorized(rq) => Ok((401, "Kein Zugang".into())),
+            Method::Put => {
+                let mut data = Vec::new();
+                rq.as_reader().take(gameserver::MAX).read_to_end(&mut data)?;
+                let run: Running = serde_json::from_slice(&data).context("Ungültige Meldung")?;
+                write_atomic(&file, &serde_json::to_vec(&run)?)?;
+                println!("Auf dem Minecraft-Server läuft Version {}", run.version);
+                Ok((201, String::new()))
+            }
+            _ => Ok((405, "Geht nicht".into())),
+        }
     }
 
     /// Annehmen darf jeder, lesen und löschen nur der Admin.

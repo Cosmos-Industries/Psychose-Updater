@@ -25,6 +25,12 @@ pub struct State {
     /// Minecraft- und NeoForge-Version des Packs
     #[serde(default)]
     pub versions: BTreeMap<String, String>,
+    /// Adresse des eigenen Servers, siehe `gameserver`
+    #[serde(default)]
+    pub reports: String,
+    /// Mods, die auch der Server braucht
+    #[serde(default)]
+    pub shared: BTreeMap<String, crate::gameserver::Shared>,
 }
 
 impl State {
@@ -411,6 +417,8 @@ impl Updater {
         (state.version, state.sequence, state.files) = (version, sequence, files);
         (state.highest, state.skipped) = (sequence, None);
         state.versions = r.versions.clone();
+        state.reports = r.meta.reports.clone();
+        state.shared = crate::gameserver::shared(r);
 
         if !ops.is_empty() {
             remove(&self.own("undo.json"))?;
