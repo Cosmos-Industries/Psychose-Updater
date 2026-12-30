@@ -1,6 +1,6 @@
 # Konzept: Psychose Updater
 
-Stand: Planung. `ui/` ist ein klickbarer Prototyp mit Beispieldaten, es wird noch nichts installiert oder geladen.
+Stand: `ui/` ist ein klickbarer Prototyp mit Beispieldaten. `core/` ist der echte Kern mit Befehlen für die Kommandozeile, noch ohne Verbindung zur Oberfläche und ohne Launcher-Erkennung.
 
 ## Ziel
 
@@ -11,7 +11,7 @@ Eine App für Windows und Linux (macOS ist nicht geplant), die das Modpack in de
 | Teil | Aufgabe |
 |---|---|
 | packwiz-Format | Modliste, Versionen, Prüfsummen, Client/Server, optionale Mods |
-| `psychose.toml` (eigene Zusatzdatei) | Kategorien, Changelog, Pack-Version, Signatur-Infos |
+| `psychose.json` und `latest.json` (eigene Zusatzdateien) | Kategorien, Changelog, Pack-Version, Unterschrift |
 | Kern (Rust) | Launcher finden, vergleichen, laden, prüfen, zurückrollen |
 | Oberfläche (Tauri 2) | Eine Codebasis für beide Systeme |
 | Server-Befehl | Derselbe Kern ohne Oberfläche, läuft vor dem Serverstart |
@@ -102,15 +102,14 @@ Die Spieler laden vom veröffentlichten Stand, nicht direkt vom PC des Admins. D
 
 ## Offene Punkte
 
-- **Speicherort:** Vorschlag ist ein öffentliches Repo mit GitHub Releases. Dieses Repo ist privat, Spieler könnten daraus nicht laden. Alternative ist ein eigener Webserver.
+- **Speicherort:** Beide Wege sind eingebaut, siehe [speicherort.md](speicherort.md). Offen ist nur, welchen ihr nutzt.
 - **Mods außerhalb von Modrinth:** Die CurseForge-Schnittstelle braucht einen Schlüssel, der nicht in die Spieler-App gehört. Je Mod ist zu klären, ob sie verlinkt, mit Erlaubnis gehostet oder von Hand geladen wird.
 - **Signierung der App:** Ohne Zertifikat warnt Windows beim ersten Öffnen (SmartScreen). Entweder ein Zertifikat kaufen oder den Spielern eine kurze Anleitung geben.
-- **Signierung des Packs:** Jeder Admin braucht einen eigenen Schlüssel, damit ein übernommener Speicherort keine fremden Mods verteilen kann.
 
 ## Reihenfolge
 
-1. Kern: packwiz lesen, vergleichen, laden, prüfen, zurückrollen. Mit Tests.
+1. Kern: packwiz lesen, vergleichen, laden, prüfen, zurückrollen, veröffentlichen, Server-Befehl. Mit Tests. **Fertig.**
 2. Einrichtung für die Launcher der Stufe 1 auf Windows und Linux.
 3. Oberfläche an den Kern anschließen.
-4. Admin: Vergleich, Changelog, Veröffentlichen, Server-Befehl.
+4. Admin-Ansicht an Vergleich und Veröffentlichen anschließen.
 5. Launcher der Stufen 2 und 3, Selbst-Update der App, Discord-Nachricht.
