@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use psychose::{gameserver, problem, publish, history, launchers::*, location::Location, pack::Side, publish::*, serve::Host, setup::*, sign, step::Step, transfer::What, update::{Report, Updater}, vorgabe};
+use psychose::{appupdate, gameserver, problem, publish, history, launchers::*, location::Location, pack::Side, publish::*, serve::Host, setup::*, sign, step::Step, transfer::What, update::{Report, Updater}, vorgabe};
 use std::{collections::BTreeMap, io::{IsTerminal, Write}, path::{Path, PathBuf}, sync::Mutex, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 /// Psychose Updater
@@ -102,6 +102,9 @@ enum Cmd {
         /// Alle Dateien prüfen und beschädigte ersetzen
         #[arg(long)]
         repair: bool,
+        /// Dieses Programm auf dem Server nicht selbst erneuern
+        #[arg(long)]
+        no_self_update: bool,
     },
     /// Zurück zur vorherigen Version
     Rollback {
@@ -201,6 +204,25 @@ fn show(s: Step) {
         eprintln!();
         *last = 0;
     }
+}
+
+/// Erneuert auf dem Server zuerst dieses Programm und macht dann mit der neuen Version weiter. Klappt das nicht, läuft die alte.
+fn renew() -> Result<()> {
+    const DONE: &str = "PSYCHOSE_ERNEUERT";
+    if std::env::var_os(DONE).is_some() {
+        return Ok(());
+    }
+    let exe = std::env::current_exe()?;
+    match appupdate::server(&appupdate::project(), &exe, env!("CARGO_PKG_VERSION")) {
+        Ok(None) => return Ok(()),
+        Ok(Some(v)) => println!("Programm auf Version {v} aktualisiert"),
+        Err(e) => {
+            eprintln!("Neue Version des Programms nicht installiert: {e:#}");
+            return Ok(());
+        }
+    }
+    let status = std::process::Command::new(&exe).args(std::env::args_os().skip(1)).env(DONE, "1").status().context("Neue Version starten")?;
+    std::process::exit(status.code().unwrap_or(1));
 }
 
 fn report(r: &Report) {
@@ -394,7 +416,10 @@ fn run(cli: Cli) -> Result<()> {
                 Err(e) => return Err(e),
             }
         }
-        Cmd::Update { source, dir, side, with, without, repair } => {
+        Cmd::Update { source, dir, side, with, without, repair, no_self_update } => {
+            if side == Side::Server && !no_self_update {
+                renew()?;
+            }
             let choices: BTreeMap<String, bool> = with.into_iter().map(|m| (m, true)).chain(without.into_iter().map(|m| (m, false))).collect();
             let Some(dir) = dir else {
                 let list = dirs.registry()?.installs;

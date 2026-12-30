@@ -11,21 +11,23 @@ const RULES: &str = "config/psychose-regeln.toml";
 const MAX_SIZE: u64 = 4 << 30;
 
 #[derive(Deserialize)]
-struct GitRelease {
-    tag_name: String,
+pub(crate) struct GitRelease {
+    pub tag_name: String,
     #[serde(default)]
-    draft: bool,
+    pub draft: bool,
     published_at: Option<String>,
     body: Option<String>,
     #[serde(default)]
-    assets: Vec<Asset>,
+    pub assets: Vec<Asset>,
 }
 
 #[derive(Deserialize)]
-struct Asset {
-    name: String,
-    browser_download_url: String,
-    digest: Option<String>,
+pub(crate) struct Asset {
+    pub name: String,
+    pub browser_download_url: String,
+    pub digest: Option<String>,
+    #[serde(default)]
+    pub size: u64,
     updated_at: Option<String>,
 }
 
@@ -41,9 +43,12 @@ fn seconds(s: &str) -> Option<u64> {
     u64::try_from(days * 86_400 + n(11..13)? * 3600 + n(14..16)? * 60 + n(17..19)?).ok()
 }
 
+pub(crate) fn parse(raw: &[u8]) -> Result<Vec<GitRelease>> {
+    serde_json::from_slice(raw).context("Unerwartete Antwort von GitHub")
+}
+
 pub fn latest(list: &str) -> Result<Latest> {
-    let raw = http::get(list, 16 << 20).context("Releases des Modpacks abfragen")?;
-    let all: Vec<GitRelease> = serde_json::from_slice(&raw).context("Unerwartete Antwort von GitHub")?;
+    let all = parse(&http::get(list, 16 << 20).context("Releases des Modpacks abfragen")?)?;
     let mut found: Vec<(u64, GitRelease, Asset)> = all
         .into_iter()
         .filter(|r| !r.draft)

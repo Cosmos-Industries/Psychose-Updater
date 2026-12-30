@@ -41,15 +41,23 @@ fn package() -> Option<&'static str> {
         None
     } else if cfg!(windows) {
         Some("windows")
+    } else if std::env::var_os("APPIMAGE").is_some() {
+        Some("linux")
     } else {
-        std::env::var_os("APPIMAGE").map(|_| "linux")
+        let me = std::env::current_exe().ok()?;
+        let known = std::process::Command::new("dpkg-query").arg("-S").arg(me).output().is_ok_and(|o| o.status.success());
+        known.then_some("deb")
     }
 }
 
 /// Installiert die geladene Version der App. `again`: danach wieder starten, mit oder ohne Fenster.
 fn install_app(e: &Engine, again: Option<bool>) -> anyhow::Result<()> {
     use std::process::Command;
-    let file = e.take_app()?;
+    let (file, hash) = e.take_app()?;
+    let reopen = |me: PathBuf, window: bool| {
+        // Erst starten, wenn dieses Programm beendet ist, sonst holt der neue Start nur das alte Fenster vor
+        Command::new("sh").args(["-c", "sleep 2; exec \"$@\"", "sh"]).arg(me).args((!window).then_some("--hidden")).spawn().context("Neu starten")
+    };
     if cfg!(windows) {
         let mut c = Command::new(file);
         c.args(["/S", "/UPDATE"]);
@@ -59,12 +67,21 @@ fn install_app(e: &Engine, again: Option<bool>) -> anyhow::Result<()> {
             None => &mut c,
         };
         c.spawn().context("Installation starten")?;
-    } else {
-        let me = PathBuf::from(std::env::var_os("APPIMAGE").context("Kein AppImage")?);
+    } else if let Some(me) = std::env::var_os("APPIMAGE").map(PathBuf::from) {
         psychose::appupdate::replace(&file, &me)?;
         if let Some(window) = again {
-            // Erst starten, wenn dieses Programm beendet ist, sonst holt der neue Start nur das alte Fenster vor
-            Command::new("sh").args(["-c", "sleep 2; exec \"$@\"", "sh"]).arg(me).args((!window).then_some("--hidden")).spawn().context("Neu starten")?;
+            reopen(me, window)?;
+        }
+    } else {
+        // Das System fragt nach dem Passwort. Geprüft wird eine Kopie, an die danach nur noch root kommt.
+        let me = std::env::current_exe()?;
+        let script = "d=$(mktemp -d) && cp -- \"$1\" \"$d/a.deb\" && echo \"$2  $d/a.deb\" | sha256sum -c --quiet && dpkg -i \"$d/a.deb\"; r=$?; rm -rf -- \"$d\"; exit $r";
+        let ok = Command::new("pkexec").args(["/bin/sh", "-c", script, "sh"]).arg(&file).arg(hash).status().context("Das System kann nicht nach dem Passwort fragen (pkexec fehlt)")?;
+        if !ok.success() {
+            anyhow::bail!("Die Installation wurde abgebrochen oder hat nicht geklappt");
+        }
+        if let Some(window) = again {
+            reopen(me, window)?;
         }
     }
     Ok(())
@@ -78,7 +95,10 @@ fn install_failed(e: &Engine, x: &anyhow::Error) {
 async fn update_app(app: AppHandle, engine: State<'_, App>) -> Result<(), String> {
     let e = engine.inner().clone();
     blocking(move || {
-        install_app(&e, Some(true)).inspect_err(|x| install_failed(&e, x))?;
+        install_app(&e, Some(true)).inspect_err(|x| {
+            install_failed(&e, x);
+            e.refresh(); // damit der Knopf für den nächsten Versuch wieder da ist
+        })?;
         app.exit(0);
         Ok(())
     })

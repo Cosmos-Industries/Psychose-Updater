@@ -56,7 +56,7 @@ Der Weg zum Admin führt über den Minecraft-Port. Die App beginnt wie eine Stat
 
 ### Neue Versionen der App
 
-Sie liegen neben dem Modpack und sind mit demselben Admin-Schlüssel unterschrieben. Die App lädt sie im Hintergrund und installiert sie, sobald das Fenster zu ist, oder sofort auf Knopfdruck. Klappt das einmal nicht, versucht sie es nur noch auf Wunsch. Das deb-Paket zeigt nur einen Hinweis.
+App und Server-Programm holen sie aus den Releases dieses Repos, geprüft mit der Prüfsumme von GitHub. Dafür muss es öffentlich sein. Zusätzlich kann der Admin eigene Pakete neben dem Modpack verteilen, unterschrieben mit seinem Schlüssel. Die App lädt neue Versionen im Hintergrund und installiert sie, sobald das Fenster zu ist, oder sofort auf Knopfdruck. Klappt das einmal nicht, versucht sie es nur noch auf Wunsch. Beim deb-Paket klickt der Spieler auf „Jetzt installieren“, weil Linux nach dem Passwort fragt. Das Server-Programm erneuert sich vor dem Abgleich der Mods.
 
 ### Server
 

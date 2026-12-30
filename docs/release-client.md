@@ -4,7 +4,7 @@ Die App für die Spieler. **Alpha:** Unter Linux durchgespielt, unter Windows no
 |---|---|
 | `…-setup.exe` | Windows 10 und 11 |
 | `….AppImage` | Linux, vorher ausführbar machen. Erneuert sich selbst |
-| `….deb` | Debian und Ubuntu. Erneuert sich **nicht** selbst |
+| `….deb` | Debian und Ubuntu. Lädt neue Versionen selbst, zum Installieren fragt Linux nach dem Passwort |
 
 1. App öffnen und die Einladung vom Admin einfügen. Der kurze Code funktioniert erst, wenn die Config-Datei des Admins eingebaut ist, bis dahin die lange Einladung nehmen.
 2. Bei mehreren Launchern einen auswählen.

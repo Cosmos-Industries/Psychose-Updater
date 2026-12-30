@@ -43,7 +43,9 @@ jobs:
           cp target/release/psychose* ../paket/ 2>/dev/null || true
           rm -f ../paket/*.d ../paket/*.pdb
           cd ../paket && ./psychose --version
-          if [ "$RUNNER_OS" = Linux ]; then tar czf ../psychose-server-linux-x64.tar.gz *; else 7z a ../psychose-server-windows-x64.zip '*'; fi
+          # Das einzelne Programm ist für die Selbst-Aktualisierung
+          if [ "$RUNNER_OS" = Linux ]; then tar czf ../psychose-server-linux-x64.tar.gz *; cp psychose ../psychose-server-linux-x64
+          else 7z a ../psychose-server-windows-x64.zip '*'; cp psychose.exe ../psychose-server-windows-x64.exe; fi
           rm -f * && mv ../psychose-server-* .
         working-directory: core
       - run: ls -l paket && [ -n "$(ls paket)" ]

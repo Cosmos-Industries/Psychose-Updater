@@ -105,12 +105,14 @@ struct Live {
     app_error: Option<String>,
 }
 
-/// Neue Version der App. Ohne Datei muss der Spieler sie selbst laden, zum Beispiel beim deb-Paket.
+/// Neue Version der App. Ohne Datei muss der Spieler sie selbst laden.
 #[derive(Clone, Debug, Serialize)]
 pub struct AppReady {
     pub version: String,
     pub file: Option<PathBuf>,
     pub url: String,
+    /// nur auf Knopfdruck, weil das System nach dem Passwort fragt
+    pub ask: bool,
     /// ein Versuch hat schon nicht geklappt, dann nur noch auf Wunsch
     pub failed: bool,
     #[serde(skip)]
@@ -129,6 +131,8 @@ pub struct Engine {
     pub package: Option<String>,
     pub neoforge: String,
     pub modrinth: String,
+    /// Liste der Releases, aus denen sich die App erneuert
+    pub project: String,
     /// Config-Datei mit der verschlüsselten Adresse des Modpacks, siehe `vorgabe`
     pub vorgabe: String,
     pub emit: Box<dyn Fn(Event) + Send + Sync>,
@@ -187,7 +191,7 @@ fn install_id(i: &Install) -> String {
 
 impl Engine {
     pub fn new(dirs: Dirs, cli: PathBuf, vorgabe: String, emit: Box<dyn Fn(Event) + Send + Sync>) -> Engine {
-        Engine { dirs, cli, version: env!("CARGO_PKG_VERSION").into(), package: None, neoforge: NEOFORGE.into(), modrinth: crate::publish::MODRINTH.into(), vorgabe, emit, live: Default::default(), work: Default::default(), admin: Default::default() }
+        Engine { dirs, cli, version: env!("CARGO_PKG_VERSION").into(), package: None, neoforge: NEOFORGE.into(), modrinth: crate::publish::MODRINTH.into(), project: appupdate::project(), vorgabe, emit, live: Default::default(), work: Default::default(), admin: Default::default() }
     }
 
     fn live(&self) -> MutexGuard<'_, Live> {
@@ -638,11 +642,11 @@ impl Engine {
         let Some(q) = self.quelle().filter(|_| self.live().offline.is_none()) else { return };
         let find = || -> Result<Option<AppReady>> {
             let from: Location = q.from.parse()?;
-            let Some(r) = appupdate::latest(&from, &q.keys)?.filter(|r| appupdate::newer(&r.app, &self.version)) else { return Ok(None) };
+            let Some(r) = appupdate::newest(&self.project, &from, &q.keys)?.filter(|r| appupdate::newer(&r.app, &self.version)) else { return Ok(None) };
             let os = if cfg!(windows) { "windows" } else { "linux" };
             let Some(f) = r.files.get(self.package.as_deref().unwrap_or(os)) else { return Ok(None) };
             let failed = fs::read_to_string(self.tried()).is_ok_and(|t| t == r.app);
-            let ready = AppReady { version: r.app, file: None, url: from.url(&f.path), failed, expect: f.clone() };
+            let ready = AppReady { version: r.app, file: None, url: appupdate::address(&from, f), ask: self.package.as_deref() == Some("deb"), failed, expect: f.clone() };
             if self.package.is_none() {
                 return Ok(Some(ready));
             }
@@ -650,7 +654,7 @@ impl Engine {
                 return Ok(Some(old));
             }
             let file = self.job(&format!("App {} wird geladen", ready.version), |say| appupdate::fetch(&self.dirs, &from, f, say))?;
-            self.log("", &format!("App {} geladen", ready.version), vec!["Wird installiert, sobald das Fenster zu ist".into()], false);
+            self.log("", &format!("App {} geladen", ready.version), vec![if ready.ask { "Zum Installieren auf „Jetzt installieren“ klicken" } else { "Wird installiert, sobald das Fenster zu ist" }.into()], false);
             Ok(Some(AppReady { file: Some(file), ..ready }))
         };
         match find() {
@@ -671,11 +675,11 @@ impl Engine {
     /// Ist eine neue Version der App da, die ohne Nachfrage installiert werden darf?
     pub fn app_waiting(&self) -> bool {
         let l = self.live();
-        l.job.is_none() && l.app.as_ref().is_some_and(|a| a.file.is_some() && !a.failed)
+        l.job.is_none() && l.app.as_ref().is_some_and(|a| a.file.is_some() && !a.failed && !a.ask)
     }
 
     /// Gibt die neue Version zum Installieren heraus und merkt sich den Versuch, damit es keine Endlosschleife gibt.
-    pub fn take_app(&self) -> Result<PathBuf> {
+    pub fn take_app(&self) -> Result<(PathBuf, String)> {
         if self.live().job.is_some() {
             bail!("Es läuft gerade noch etwas anderes. Bitte kurz warten.");
         }
@@ -685,7 +689,7 @@ impl Engine {
             bail!("Die neue Version der App ist beschädigt und wird noch einmal geladen");
         }
         write_atomic(&self.tried(), a.version.as_bytes())?;
-        Ok(file)
+        Ok((file, a.expect.sha256))
     }
 
     fn refresh_pack(&self) {

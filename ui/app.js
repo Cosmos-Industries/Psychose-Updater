@@ -136,6 +136,7 @@ async function askServer(){
   try{S.server=await api.call("server");if(S.view==="home")draw()}catch{/* der nächste Versuch folgt */}finally{asking=false}
 }
 const appUpdate=()=>{const a=D.app_update;if(!a)return "";
+  if(a.file&&a.ask)return `<div class="card"><h2>Neue Version der App: ${esc(a.version)}</h2><p>${a.failed?"Beim letzten Mal hat es nicht geklappt. ":""}Sie ist schon geladen. Zum Installieren fragt Linux nach deinem Passwort.</p><div class="row-btn">${btn("appNow","Jetzt installieren",{},"main")}</div></div>`;
   return a.file&&!a.failed?`<p class="note">Neue Version der App (${esc(a.version)}) ist geladen und wird installiert, sobald du das Fenster schließt. ${btn("appNow","Jetzt neu starten")}</p>`:
     `<div class="card warn"><h2>Neue Version der App: ${esc(a.version)}</h2><p>${a.file?"Die Installation hat beim letzten Mal nicht geklappt. Versuche es noch einmal oder lade die Datei selbst.":"Diese Installation kann sich nicht selbst erneuern. Lade die Datei bitte selbst."}</p><div class="row-btn">${a.file?btn("appNow","Noch einmal versuchen",{},"main"):""}${btn("copy","Link kopieren",{text:a.url})}</div></div>`};
 const server=()=>{const l=std();return l?.mismatch?`<div class="card warn"><h2>Deine Mods passen nicht zum Server</h2><p>${esc(l.mismatch)}</p><div class="row-btn">${/Der Server braucht/.test(l.mismatch)?btn("check","Erneut prüfen"):btn("repair","Jetzt aktualisieren",{},"main")}</div></div>`:""};
@@ -228,7 +229,7 @@ const PAGE={
     ${field("reports_token","Zugang dafür","","",`type="password"`)}</div></section>
     <section class="sec"><h2>Discord</h2><div class="list">${field("discord","Webhook",a.discord?"Ist gespeichert. Jede neue Version wird dort gemeldet.":"Meldet jede neue Version in eurem Kanal. In Discord unter Kanal bearbeiten, Integrationen.","",`type="password" placeholder="${a.discord?"Unverändert":""}"`)}</div>${a.discord?`<div class="row-btn">${btn("discordOff","Discord abschalten").replace("<button","<button type=\"button\"")}</div>`:""}</section>`}
     <div class="row-btn"><button class="btn main">Speichern</button></div></form>
-    <section class="sec"><h2>App für die Spieler</h2><div class="list"><div class="item"><span class="grow"><h3>${S.appInfo?.version?`Version ${esc(S.appInfo.version)} ist verteilt`:"Noch keine Version verteilt"}</h3><p>Wähle die Dateien „-setup.exe“ und „.AppImage“ vom Build. Installierte Apps erneuern sich danach von selbst.</p></span>${btn("appPublish","Dateien wählen")}</div>
+    <section class="sec"><h2>App für die Spieler</h2><div class="list"><div class="item"><span class="grow"><h3>${S.appInfo?.version?`Version ${esc(S.appInfo.version)} ist verteilt`:"Neue Versionen kommen von selbst"}</h3><p>Normalerweise nichts zu tun: Alle Apps holen sich neue Versionen selbst von GitHub. Nur für eigene Pakete wählst du hier „-setup.exe“ und „.AppImage“.</p></span>${btn("appPublish","Dateien wählen")}</div>
     ${Object.entries(S.appInfo?.links||{}).map(([os,u])=>copy(u,os==="windows"?"Download für Windows":"Download für Linux","Zum Weitergeben an neue Spieler.")).join("")}</div></section>
     <p class="note"><b>Schlüssel sichern.</b> Ohne diese Datei und deinen Code kann niemand mehr Updates veröffentlichen: <span class="mono">${esc(a.key_file)}</span></p><div class="row-btn">${btn("show","Schlüssel zeigen",{path:a.key_file})}</div>`;
   }

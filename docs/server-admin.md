@@ -40,7 +40,7 @@ Alles im Modpack ist für jeden lesbar, auch Configs und die Serveradresse. **Si
 
 3. Server starten. Im Log steht: „Feedback und Fehlerberichte kommen auf dem Minecraft-Port an“.
 
-Der Befehl holt die Mods für den Server und legt die kleine Mod `psychose-server.jar` dazu. Sie nimmt Feedback an und nennt den Apps die Version des Servers. Das läuft über den normalen Minecraft-Port. Der Tunnel braucht **keine weitere Freigabe**. Der Server selbst muss aber GitHub und Modrinth erreichen können.
+Der Befehl erneuert zuerst sich selbst, wenn es auf GitHub eine neue Version des Programms gibt. Er tauscht sich nur aus, wenn Prüfsumme und Start klappen, sonst läuft die alte Version weiter. Abschalten geht mit `--no-self-update`. Danach holt er die Mods für den Server und legt die kleine Mod `psychose-server.jar` dazu. Sie nimmt Feedback an und nennt den Apps die Version des Servers. Das läuft über den normalen Minecraft-Port. Der Tunnel braucht **keine weitere Freigabe**. Der Server selbst muss aber GitHub und Modrinth erreichen können.
 
 ## 4. Bitte testen
 
@@ -69,11 +69,16 @@ Exportieren, Release anlegen, fertig. Es zählt immer das **neueste** Release mi
 - **Nur Client oder nur Server:** Bei Mods von Modrinth erkennt das Programm es selbst.
 - **Feineres** wie Neustartzeiten, Kategorien oder optionale Mods steht freiwillig in `config/psychose-regeln.toml`, siehe Beispiel im Server-Paket.
 
+## Neue Versionen des Updaters
+
+Kommen von selbst, solange das GitHub-Repo des Updaters öffentlich ist. Die App prüft alle 30 Minuten und installiert, sobald das Fenster zu ist. Beim `.deb` klickt man auf „Jetzt installieren“ und gibt das Passwort ein. Der Server prüft bei jedem Neustart.
+
 ## Sicherheit
 
 - **Mods sind Programme.** Kein Updater erkennt sicher, ob eine Mod schädlich ist. Nimm nur Mods aus Quellen, denen du vertraust. Die App zeigt an, welche Mods nicht bei Modrinth veröffentlicht sind.
 - Abgelehnt werden: Programme und Skripte wie `.exe`, `.bat` oder `.sh`, Mods aus anderen Quellen als Modrinth, CurseForge, GitHub und GitLab, unbekannte Mod-Dateien mit versteckten Programmen, veränderte Downloads und Dateien des Servers wie `server.properties`. Welten, Tasten und `options.txt` im Modpack werden übergangen.
 - **Wer ins Pack-Repo schreiben darf, verteilt Mods an alle.** Schalte bei GitHub die Zwei-Faktor-Anmeldung ein und gib niemandem unnötig Zugriff.
+- Dasselbe gilt für das Repo des Updaters: Von dort erneuern sich App und Server-Programm.
 - Der Einladungscode gilt für alle und lässt sich weitergeben. Er versteckt nur, wo das Modpack liegt. Einzelne Personen sperrst du mit der Whitelist aus, die solltest du ohnehin einschalten.
 - Feedback ist auf 2000 Zeichen begrenzt und wird nur als Text angezeigt. Es ist für dich verschlüsselt, auch der Server kann es nicht lesen. Der Server nimmt höchstens 40 Nachrichten pro Stunde an und bewahrt 200 auf. Lösche also erledigte.
 
@@ -91,4 +96,4 @@ Exportieren, Release anlegen, fertig. Es zählt immer das **neueste** Release mi
 
 ## Weitere Möglichkeiten
 
-Das Modpack aus der App heraus hochladen, einen eigenen Webserver nutzen, Discord-Meldungen und neue App-Versionen verteilen: siehe `speicherort.md` im Repo des Updaters.
+Das Modpack aus der App heraus hochladen, einen eigenen Webserver nutzen, Discord-Meldungen und eigene App-Pakete verteilen: siehe `speicherort.md` im Repo des Updaters.

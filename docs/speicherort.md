@@ -127,6 +127,6 @@ zone = "Europe/Berlin"
 
 Sie kommen über den Minecraft-Port beim Server an, siehe [Anleitung für den Server-Admin](server-admin.md#3-minecraft-server). Aufgehoben werden höchstens 200 Stück mit je 512 KB. Lesen kann sie nur der Admin, in der App unter „Berichte“. Texte sind auf 2000 Zeichen begrenzt, Steuerzeichen werden vor dem Senden und noch einmal beim Admin entfernt.
 
-Neue App-Versionen verteilt der Admin in der App unter „Speicherort“, „App für die Spieler“. Dafür braucht es einen „Fine-grained token“ für das Pack-Repo mit „Contents: Read and write“.
+Neue App-Versionen holen sich alle selbst aus den Releases des Updaters. Eigene Pakete verteilt der Admin in der App unter „Speicherort“, „App für die Spieler“. Dafür braucht es einen „Fine-grained token“ für das Pack-Repo mit „Contents: Read and write“.
 
 Wer `psychose serve` nutzt, kann sie auch dorthin schicken lassen. Dann kommen Adresse und Token in der App unter „Eigener Server für Berichte“ hin. Erreicht die App keinen der beiden Wege, bekommt der Spieler eine Datei zum Weitergeben.

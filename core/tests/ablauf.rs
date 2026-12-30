@@ -767,6 +767,7 @@ fn app(w: &World, d: &Dirs) -> (App, Arc<Mutex<Vec<Event>>>) {
     fs::write(&exe, "programm").unwrap();
     let mut app = App::new(d.clone(), exe, String::new(), Box::new(move |x| e.lock().unwrap().push(x)));
     app.modrinth = w.modrinth.clone();
+    app.project = String::new();
     (app, events)
 }
 
@@ -1206,7 +1207,7 @@ fn app_erneuert_sich() {
     assert!(verteile("0.2.0", b"anders").is_err() && verteile("0.1.9", b"alt").is_err(), "nur neuere Versionen");
     a.refresh();
     assert!(a.app_waiting() && stand(&a)["version"] == "0.2.0", "{:?}", ev.lock().unwrap());
-    let neu = a.take_app().unwrap();
+    let (neu, _) = a.take_app().unwrap();
     let ich = w.tmp.path().join("ich.AppImage");
     fs::write(&ich, "alt").unwrap();
     replace(&neu, &ich).unwrap();
@@ -1507,4 +1508,79 @@ fn einladungscode() {
     assert!(b.call("source", json!({"invite": "AAAAA-AAAAA-AAAAA-AAAAA"})).is_err());
     b.call("source", json!({"invite": code})).unwrap();
     assert_eq!(b.call("state", json!({})).unwrap()["source"], w.quelle().from);
+}
+
+/// Liste wie bei GitHub: (Tag, [(Name, Inhalt)])
+type Datei = (&'static str, Vec<u8>);
+
+fn projekt(list: Vec<(&'static str, Vec<Datei>)>) -> String {
+    let host = Arc::new(Mutex::new(String::new()));
+    let h = host.clone();
+    let base = http(move |_, url, _, _| {
+        let h = h.lock().unwrap();
+        if url == "/releases" {
+            let all: Vec<Value> = list.iter().map(|(t, f)| json!({"tag_name": t, "assets": f.iter().map(|(n, b)| json!({"name": n, "size": b.len(),
+                "browser_download_url": format!("{h}/{t}/{n}"), "digest": format!("sha256:{}", psychose::util::sha256(b))})).collect::<Vec<_>>()})).collect();
+            return (200, json!(all).to_string().into_bytes());
+        }
+        match list.iter().flat_map(|(t, f)| f.iter().map(move |(n, b)| (format!("/{t}/{n}"), b))).find(|x| x.0 == url) {
+            Some((_, b)) => (200, b.clone()),
+            None => (404, vec![]),
+        }
+    });
+    *host.lock().unwrap() = base.clone();
+    format!("{base}/releases")
+}
+
+#[test]
+fn app_erneuert_sich_aus_den_releases() {
+    let w = World::new("ordner");
+    w.publish("1");
+    let (mut a, _) = app(&w, &w.dirs());
+    a.version = "0.1.0".into();
+    a.project = projekt(vec![
+        ("server-v0.9.0", vec![("psychose-server-linux-x64", b"x".to_vec())]),
+        ("client-v0.3.0-beta", vec![]), // wird noch gebaut
+        ("client-v0.1.9", vec![("Psychose-Updater_0.1.9_amd64.deb", b"alt".to_vec())]),
+        ("client-v0.2.0-alpha", vec![("Psychose-Updater_0.2.0_amd64.deb", b"deb".to_vec()), ("Psychose-Updater_0.2.0_amd64.AppImage", b"image".to_vec()), ("Psychose-Updater_0.2.0_x64-setup.exe", b"exe".to_vec()), ("SHA256SUMS", b"".to_vec())]),
+    ]);
+    a.call("source", einladung(&w)).unwrap();
+    for (p, inhalt, allein) in [("linux", "image", true), ("windows", "exe", true), ("deb", "deb", false)] {
+        a.package = Some(p.into());
+        a.refresh();
+        let s = a.call("state", json!({})).unwrap()["app_update"].clone();
+        assert_eq!((s["version"].as_str(), s["ask"].as_bool()), (Some("0.2.0"), Some(!allein)), "{p}");
+        assert_eq!(a.app_waiting(), allein, "{p}");
+        assert_eq!(text(Path::new(s["file"].as_str().unwrap())), inhalt);
+    }
+    a.version = "0.2.0".into();
+    a.refresh();
+    assert!(a.call("state", json!({})).unwrap()["app_update"].is_null());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn server_programm_erneuert_sich() {
+    let t = TempDir::new().unwrap();
+    let exe = t.path().join("psychose");
+    let start = |list: &str, extra: &[&str]| {
+        fs::remove_file(&exe).ok();
+        fs::copy(env!("CARGO_BIN_EXE_psychose"), &exe).unwrap();
+        let mut c = std::process::Command::new(&exe);
+        c.args(["update", "--side", "server", "--dir", "server"]).args(extra).current_dir(t.path()).env("HOME", t.path()).env("PSYCHOSE_PROJEKT", list);
+        let o = c.output().unwrap();
+        format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    };
+    let neu = b"#!/bin/sh\n[ \"$1\" = --version ] && echo psychose 9.0.0 || echo \"neu mit $*\"\n".to_vec();
+    let gut = projekt(vec![("server-v9.0.0-alpha", vec![("psychose-server-linux-x64", neu)])]);
+    let o = start(&gut, &["--repair"]);
+    assert!(o.contains("auf Version 9.0.0") && o.contains("neu mit update --side server --dir server --repair"), "{o}");
+    assert!(text(&exe).starts_with("#!/bin/sh"));
+    assert!(!start(&gut, &["--no-self-update"]).contains("9.0.0"));
+    // Startet die neue Version nicht, bleibt die alte
+    let kaputt = projekt(vec![("server-v9.0.0", vec![("psychose-server-linux-x64", b"#!/bin/sh\nexit 3\n".to_vec())])]);
+    let o = start(&kaputt, &[]);
+    assert!(o.contains("startet hier nicht") && o.contains("Einladung fehlt"), "{o}");
+    assert_eq!(fs::read(&exe).unwrap(), fs::read(env!("CARGO_BIN_EXE_psychose")).unwrap());
+    assert_eq!(fs::read_dir(t.path()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".tmp")).count(), 0);
 }
