@@ -928,7 +928,7 @@ fn app_admin() {
 
     // Instanz und Versionen werden selbst gefunden
     let s = go("admin_status", json!({})).unwrap();
-    assert_eq!((s["source"].as_str().unwrap(), &s["neoforge"]), (quelle.to_str().unwrap(), &json!("21.1.211")));
+    assert_eq!((Path::new(s["source"].as_str().unwrap()), &s["neoforge"]), (quelle.as_path(), &json!("21.1.211")));
     go("admin_config", json!({"to": w.quelle().from, "token": "geheimer-zugang", "folder": w.root()})).unwrap();
     let zugang = fs::read_to_string(d.app.join("admin/zugang.txt")).unwrap();
     assert!(!zugang.contains("geheimer") && go("admin_status", json!({})).unwrap()["token"] == true);
