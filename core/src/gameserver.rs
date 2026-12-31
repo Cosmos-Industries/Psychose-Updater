@@ -33,7 +33,7 @@ pub struct Want {
 pub fn base(from: &Location, reports: &str) -> Option<String> {
     match from {
         _ if !reports.is_empty() => Some(reports.trim_end_matches('/').into()),
-        Location::Web { base } => Some(base.clone()),
+        Location::Web { base, .. } => Some(base.clone()),
         Location::Github { .. } | Location::Releases { .. } => None,
     }
 }

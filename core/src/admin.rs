@@ -1,5 +1,5 @@
 //! Admin-Bereich der App: Schlüssel entsperren, Instanz vergleichen, veröffentlichen.
-use crate::{pruefen, appupdate, discord, engine::{Engine, parse_invite}, history, http, launchers::*, link, location::Location, pack::Change, publish::*, setup::Quelle, sign, status::GameServer, step::Step, update::read_json, util::*, vorgabe};
+use crate::{pruefen, appupdate, discord, engine::{Engine, parse_invite}, history, http, launchers::*, link, location::Location, pack::Change, publish::*, releases, setup::Quelle, sign, status::GameServer, step::Step, update::read_json, util::*, vorgabe};
 use anyhow::{Context, Result, bail};
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -13,6 +13,8 @@ pub struct Admin {
     blocked: Option<Instant>,
     /// Änderungen, die der Admin zuletzt gesehen hat
     seen: Option<Vec<String>>,
+    /// zuletzt geprüfte .mrpack-Datei und ihre Prüfsumme
+    pack: Option<(PathBuf, String)>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -211,6 +213,9 @@ impl Engine {
                 self.add_mods(&args::<A>(v)?.files, &to)
             }
             "publish" => self.publish(&key, v),
+            "pack" => self.admin_pack(&key, v),
+            "mirror" => self.admin_mirror(&key),
+            "test" => self.admin_test(&key),
             "preset" => self.preset(&key),
             "app" => {
                 let c = self.conf()?;
@@ -218,9 +223,15 @@ impl Engine {
                     return Ok(Value::Null);
                 }
                 let from: Location = c.to.parse()?;
-                let Some(r) = appupdate::latest(&from, &self.admin_keys(&key)?)? else { return Ok(Value::Null) };
-                let links: serde_json::Map<String, Value> = r.files.iter().map(|(os, f)| (os.clone(), from.url(&f.path).into())).collect();
-                Ok(json!({"version": r.app, "links": links}))
+                let keys = self.admin_keys(&key)?;
+                let (app, server) = (appupdate::latest(&from, &keys)?, appupdate::latest_index(appupdate::SERVER_INDEX, &from, &keys)?);
+                if app.is_none() && server.is_none() {
+                    return Ok(Value::Null);
+                }
+                let links = |r: &Option<appupdate::AppRelease>| -> serde_json::Map<String, Value> {
+                    r.iter().flat_map(|r| &r.files).map(|(os, f)| (os.trim_start_matches("server-").into(), from.url(&f.path).into())).collect()
+                };
+                Ok(json!({"version": app.as_ref().map(|r| &r.app), "links": links(&app), "server": server.as_ref().map(|r| &r.app), "server_links": links(&server)}))
             }
             "app_publish" => self.publish_app(&key, v),
             "reports" => {
@@ -229,7 +240,8 @@ impl Engine {
                 if let Some((base, auth)) = self.report_box()? {
                     let (code, body) = http::send(http::Method::Get, &format!("{base}/berichte"), &[("authorization", &auth)], &[])?;
                     match code {
-                        200 => list = Some(serde_json::from_slice(&body)?),
+                        // Ein reiner Webserver antwortet hier vielleicht mit seiner Startseite
+                        200 => list = serde_json::from_slice(&body).ok(),
                         401 => bail!("Der Server lehnt den Zugang ab"),
                         _ => {}
                     }
@@ -286,7 +298,7 @@ impl Engine {
         let (c, r) = (self.conf()?, self.rules()?);
         let (base, file) = match c.to.parse() {
             _ if !r.reports.is_empty() => (r.reports, "berichte.txt"),
-            Ok(Location::Web { base }) => (base, "zugang.txt"),
+            Ok(Location::Web { base, .. }) => (base, "zugang.txt"),
             _ => return Ok(None),
         };
         Ok(self.secret(file)?.map(|t| (base, format!("Bearer {t}"))))
@@ -310,9 +322,7 @@ impl Engine {
             bail!("Bitte zuerst eintragen, wo das Modpack liegen soll");
         }
         let r = self.job("App wird verteilt", |say| {
-            let mut target = Target::new(&c.to.parse()?, c.folder, self.token()?).map_err(|_| anyhow::anyhow!("Zum Hochladen fehlt noch der Zugang"))?;
-            say(Step::new("Verbinde mit dem Speicherort"));
-            target.connect()?;
+            let target = self.open_target(&c.to.parse()?, c.folder, say)?;
             let before = target.read(appupdate::INDEX)?.map(|raw| appupdate::open(&raw, &self.admin_keys(key)?)).transpose()?;
             let (r, files) = appupdate::prepare(&list, before.as_ref(), history::now())?;
             target.upload(&files, (appupdate::INDEX, &sign::seal(&r, key)?), &format!("App {}", r.app), say)?;
@@ -320,6 +330,78 @@ impl Engine {
         })?;
         self.log_admin(&format!("App {} verteilt", r.app), r.files.keys().cloned().collect());
         Ok(json!({"version": r.app}))
+    }
+
+    fn open_target(&self, to: &Location, folder: Option<PathBuf>, say: &(dyn Fn(Step) + Sync)) -> Result<Target> {
+        let mut target = Target::new(to, folder, self.token()?).map_err(|_| anyhow::anyhow!("Zum Hochladen fehlt noch der Zugang"))?;
+        say(Step::new("Verbinde mit dem Speicherort"));
+        target.connect()?;
+        Ok(target)
+    }
+
+    /// Holt App und Server-Programm aus den Releases des Projekts auf den eigenen Speicherort.
+    fn admin_mirror(&self, key: &SigningKey) -> Result<Value> {
+        let c = self.conf()?;
+        if c.to.is_empty() {
+            bail!("Bitte zuerst eintragen, wo das Modpack liegen soll");
+        }
+        let (app, server) = self.job("Updater wird kopiert", |say| {
+            let target = self.open_target(&c.to.parse()?, c.folder, say)?;
+            appupdate::mirror(&self.project, &target, &self.admin_keys(key)?, key, history::now(), say)
+        })?;
+        let lines: Vec<String> = [("App", &app), ("Server-Programm", &server)].iter().filter_map(|(n, v)| Some(format!("{n} {}", v.as_ref()?))).collect();
+        if !lines.is_empty() {
+            self.log_admin("Updater auf den eigenen Speicherort kopiert", lines);
+        }
+        Ok(json!({"app": app, "server": server}))
+    }
+
+    /// Prüft, ob Spieler von der Adresse laden können und ob das Hochladen klappen würde.
+    fn admin_test(&self, key: &SigningKey) -> Result<Value> {
+        let c = self.conf()?;
+        let said = |ok: bool, text: String| Ok(json!({"ok": ok, "text": text}));
+        if c.to.is_empty() {
+            return said(false, "Trage zuerst ein, wo das Modpack liegt.".into());
+        }
+        let from: Location = c.to.parse()?;
+        if let Location::Releases { .. } = from {
+            return match from.latest(&[]) {
+                Ok(l) => said(true, format!("Version {} ist erreichbar.", l.version)),
+                Err(e) => said(false, format!("{e:#}")),
+            };
+        }
+        let raw = match http::get_opt(&from.url("latest.json"), &[("cache-control", "no-cache")], 1 << 20) {
+            Ok(r) => r,
+            Err(e) => return said(false, format!("Die Adresse ist nicht erreichbar: {e:#}")),
+        };
+        let found = match &raw {
+            None => "Die Adresse ist erreichbar. Dort ist noch nichts veröffentlicht.".to_string(),
+            Some(r) if serde_json::from_slice::<Value>(r).is_err() => return said(false, "Statt latest.json kommt dort etwas anderes, zum Beispiel eine Webseite. Zeigt die Adresse auf den richtigen Ordner?".into()),
+            Some(r) => match sign::open(r, &self.admin_keys(key)?) {
+                Ok(l) => format!("Version {} ist erreichbar.", l.version),
+                Err(e) => return said(false, format!("Dort liegt eine latest.json, die nicht passt: {e:#}")),
+            },
+        };
+        if let Some(dir) = &c.folder {
+            // Einmal wirklich schreiben, die Rechte allein sagen wenig
+            let probe = dir.join(format!("psychose-test-{}.tmp", random_hex(4)?));
+            if !dir.is_dir() || fs::write(&probe, "").is_err() {
+                return said(false, format!("{found} In den Ordner {} lässt sich nicht schreiben. Gibt es ihn und darfst du hinein?", dir.display()));
+            }
+            let _ = fs::remove_file(probe);
+            return match fs::read(dir.join("latest.json")) {
+                Ok(local) if raw.as_ref() != Some(&local) => said(false, format!("{found} Im Ordner liegt ein anderer Stand. Lade den Inhalt des Ordners noch auf den Webserver hoch.")),
+                _ => said(true, found),
+            };
+        }
+        let (Location::Web { base, .. }, Some(token)) = (&from, self.token()?) else { return said(true, found) };
+        // `psychose serve` lehnt einen falschen Zugang ab und kennt diese Datei nicht
+        match http::send(http::Method::Put, &format!("{base}/zugang-test"), &[("authorization", &format!("Bearer {token}"))], &[]) {
+            Ok((404, _)) => said(true, format!("{found} Der Zugang zum Hochladen stimmt.")),
+            Ok((401, _)) => said(false, format!("{found} Der Server lehnt den Zugang ab. Stimmt das Token?")),
+            Ok(_) => said(false, format!("{found} Dieser Server nimmt keine Uploads an. Trage unten einen „Ordner“ ein und lade ihn selbst hoch.")),
+            Err(e) => said(false, format!("{found} Das Hochladen ließ sich nicht prüfen: {e:#}")),
+        }
     }
 
     /// Erzeugt Config-Datei und Einladungscode. Beide gehören zusammen, ein neuer Code braucht auch eine neue Datei.
@@ -446,7 +528,10 @@ impl Engine {
                 write_atomic(&self.admin_dir().join(file), sign::hide(key, t.trim())?.as_bytes())?;
             }
         }
-        self.admin().seen = None;
+        {
+            let mut a = self.admin();
+            (a.seen, a.pack) = (None, None);
+        }
         // Bei Releases gibt es kein Veröffentlichen in der App, der Admin spielt trotzdem mit und braucht die Serveradresse
         if matches!(c.to.parse(), Ok(Location::Releases { .. })) && self.quelle().is_none() {
             self.connect(&Quelle { from: c.to, keys: self.admin_keys(key)?, paused: false })?;
@@ -504,9 +589,7 @@ impl Engine {
             bail!("Bitte die NeoForge-Version eintragen, sie ließ sich nicht erkennen");
         }
         let to: Location = c.to.parse()?;
-        let mut target = Target::new(&to, c.folder, self.token()?).map_err(|_| anyhow::anyhow!("Zum Hochladen fehlt noch der Zugang"))?;
-        say(Step::new("Verbinde mit dem Speicherort"));
-        target.connect()?;
+        let target = self.open_target(&to, c.folder, say)?;
         let d = Draft { source: &source, rules: &rules, public: &to, version, notes, modrinth: &self.modrinth, time: history::now(), progress: say };
         f(plan(&d, &target, key)?, &target)
     }
@@ -533,30 +616,100 @@ impl Engine {
         }
     }
 
+    /// Wie `draft`, für eine .mrpack-Datei. Dafür braucht es weder Instanz noch NeoForge-Version.
+    fn pack_draft<T>(&self, key: &SigningKey, file: &Path, version: &str, notes: &str, say: &(dyn Fn(Step) + Sync), f: impl FnOnce(Plan, &Target) -> Result<T>) -> Result<T> {
+        let c = self.conf()?;
+        if c.to.is_empty() {
+            bail!("Bitte zuerst eintragen, wo das Modpack liegen soll");
+        }
+        let to: Location = c.to.parse()?;
+        if let Location::Releases { .. } = to {
+            bail!("Bei GitHub-Releases lädst du die .mrpack-Datei selbst als Release hoch.");
+        }
+        let target = self.open_target(&to, c.folder, say)?;
+        let d = PackDraft { file, admins: &self.rules()?.admins, public: &to, version, notes, modrinth: &self.modrinth, time: history::now(), progress: say };
+        f(plan_pack(&d, &target, key)?, &target)
+    }
+
+    fn admin_pack(&self, key: &SigningKey, v: Value) -> Result<Value> {
+        #[derive(Deserialize)]
+        struct A {
+            file: PathBuf,
+        }
+        let file = args::<A>(v)?.file;
+        self.admin().pack = None;
+        let probe = format!("vergleich-{}", random_hex(4)?);
+        let res = self.job("Modpack wird geprüft", |say| {
+            self.pack_draft(key, &file, &probe, "", say, |p, _| {
+                let mut next = releases::version_id(&file)?;
+                let taken = |v: &str| p.latest.changelog.iter().any(|e| e.version == v);
+                if next.is_empty() || taken(&next) {
+                    next = bump(p.previous.as_deref());
+                    while taken(&next) {
+                        next = bump(Some(&next));
+                    }
+                }
+                let bytes: usize = p.files.iter().map(|f| f.1.len()).sum();
+                self.admin().pack = Some((file.clone(), p.latest.pack_sha256.clone()));
+                Ok(json!({"previous": p.previous, "next": next, "changes": p.changes, "warnings": p.warnings, "files": p.files.len(), "bytes": bytes, "file": file}))
+            })
+        });
+        match res {
+            Err(e) if matches!(e.downcast_ref::<Stop>(), Some(Stop::Unchanged)) => Ok(json!({"unchanged": true})),
+            r => r,
+        }
+    }
+
     fn publish(&self, key: &SigningKey, v: Value) -> Result<Value> {
         #[derive(Deserialize)]
         struct A {
             version: String,
             notes: String,
+            file: Option<PathBuf>,
         }
         let a: A = args(v)?;
-        let version = a.version.trim();
+        let (version, notes) = (a.version.trim(), a.notes.trim());
+        let title = format!("Version {version} wird veröffentlicht");
+        let upload = |p: &Plan, target: &Target, say: &(dyn Fn(Step) + Sync)| target.upload(&p.files, ("latest.json", &sign::seal(&p.latest, key)?), &format!("Version {version}"), say);
+        if let Some(file) = a.file {
+            let seen = self.admin().pack.clone().filter(|p| p.0 == file).context("Bitte zuerst die Datei prüfen")?.1;
+            let changed = "Die Datei hat sich seit dem Prüfen geändert. Bitte noch einmal prüfen.";
+            if digest_file("sha256", &file)? != seen {
+                bail!(changed);
+            }
+            let list = self.job(&title, |say| {
+                self.pack_draft(key, &file, version, notes, say, |p, target| {
+                    if p.latest.pack_sha256 != seen {
+                        bail!(changed);
+                    }
+                    upload(&p, target, say)?;
+                    Ok(p.changes)
+                })
+            })?;
+            self.admin().pack = None;
+            return self.published(key, version, notes, list);
+        }
         let seen = self.admin().seen.clone().context("Bitte zuerst vergleichen")?;
-        let (changes, list) = self.job(&format!("Version {version} wird veröffentlicht"), |say| {
-            self.draft(key, version, a.notes.trim(), say, |p, target| {
+        let list = self.job(&title, |say| {
+            self.draft(key, version, notes, say, |p, target| {
                 let now: Vec<String> = p.changes.iter().map(Change::to_string).collect();
                 if now != seen {
                     bail!("Der Ordner hat sich seit dem Vergleich geändert. Bitte sieh dir die Änderungen noch einmal an.");
                 }
-                target.upload(&p.files, ("latest.json", &sign::seal(&p.latest, key)?), &format!("Version {version}"), say)?;
-                Ok((now, p.changes))
+                upload(&p, target, say)?;
+                Ok(p.changes)
             })
         })?;
         self.admin().seen = None;
-        self.log_admin(&format!("Version {version} veröffentlicht"), changes);
+        self.published(key, version, notes, list)
+    }
+
+    /// Verlauf, Discord und Verbinden, egal ob aus der Instanz oder als .mrpack veröffentlicht
+    fn published(&self, key: &SigningKey, version: &str, notes: &str, list: Vec<Change>) -> Result<Value> {
+        self.log_admin(&format!("Version {version} veröffentlicht"), list.iter().map(Change::to_string).collect());
         // Die Version ist schon draußen, ein Fehler bei Discord ändert daran nichts
         let discord = match self.secret("discord.txt")? {
-            Some(url) => discord::announce(&url, version, a.notes.trim(), &list).err().map(|e| e.to_string()),
+            Some(url) => discord::announce(&url, version, notes, &list).err().map(|e| e.to_string()),
             None => None,
         };
         if let Some(e) = &discord {

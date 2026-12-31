@@ -123,8 +123,9 @@ if(list){const day=new Intl.DateTimeFormat(L,{dateStyle:"long"});
   const entry=(r,top)=>{const s=el("article",{className:"rel"},el("h2",{},`${r.side==="client"?"App":"Server"} ${r.version}`));
     if(r.stage)$("h2",s).append(el("span",{className:"tag",textContent:r.stage}));if(top)$("h2",s).append(el("span",{className:"tag new",textContent:tr("Neueste","Newest")}));
     s.append(el("p",{className:"soft small",textContent:day.format(r.time)}),
+      el("p",{},el("a",{className:"more",href:`aenderungen.html#${r.side==="client"?"app":"server"}-${r.version.replaceAll(".","-")}`,textContent:tr("Änderungen","Changelog")})),
       r.files.length?el("div",{className:"row"},...r.files.map(f=>el("a",{className:"btn",href:f.url},f.label,el("small",{textContent:size(f.size)})))):el("p",{className:"soft",textContent:tr("Die Dateien werden gerade gebaut.","The files are being built right now.")}));
-    if(r.notes)s.append(el("details",{},el("summary",{textContent:tr("Hinweise zu dieser Version","Notes for this version (in German)")}),clean(new DOMParser().parseFromString(r.notes,"text/html").body,el("div",{className:"prose",lang:"de"}))));
+    if(r.notes)s.append(el("details",{},el("summary",{textContent:tr("Änderungen und Hinweise","Changelog and notes")}),clean(new DOMParser().parseFromString(r.notes,"text/html").body,el("div",{className:"prose",lang:"de"}))));
     return s};
   const top=(all,r)=>all.find(x=>x.side===r.side&&x.files.length)===r;
   let all=[];const draw=side=>{const some=all.filter(r=>!side||r.side===side);list.replaceChildren(...some.length?some.map(r=>entry(r,top(all,r))):[el("p",{className:"msg",textContent:tr("Hier gibt es noch keine Version.","There’s no version here yet.")})])};

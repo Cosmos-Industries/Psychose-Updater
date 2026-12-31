@@ -126,7 +126,8 @@ async fn pick(app: AppHandle, what: String) -> Result<Vec<PathBuf>, String> {
         let list = match what.as_str() {
             "folder" => d.set_title("Ordner wählen").blocking_pick_folder().map(|f| vec![f]),
             "jar" => d.set_title("Mods wählen").add_filter("Mods", &["jar"]).blocking_pick_files(),
-            "app" => d.set_title("Pakete der App wählen").add_filter("App", &["exe", "AppImage"]).blocking_pick_files(),
+            "app" => d.set_title("Pakete der App wählen").add_filter("App", &["exe", "AppImage", "deb"]).blocking_pick_files(),
+            "mrpack" => d.set_title("Modpack wählen").add_filter("Modpack", &["mrpack"]).blocking_pick_file().map(|f| vec![f]),
             "key" => d.set_title("Admin-Schlüssel wählen").add_filter("Schlüssel", &["json"]).blocking_pick_file().map(|f| vec![f]),
             _ => bail!("Unbekannte Auswahl"),
         };

@@ -1,0 +1,14 @@
+name: Changelog
+# Jede Versionsnummer braucht einen Eintrag in docs/aenderungen.md und docs/en/changelog.md.
+# Ohne ihn wird dieser Check rot, und release.yml legt kein Release an.
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  changelog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 .github/changelog.py pruefen

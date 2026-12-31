@@ -1,6 +1,6 @@
 # Konzept: Psychose Updater
 
-Stand: Die App (`app/` und `ui/`) ist mit dem Kern (`core/`) verbunden. Unter Linux ist sie mit einem eigenen Pack-Server durchgespielt, die Tests des Kerns laufen auch unter Windows. Noch nicht ausprobiert: die App unter Windows, echte Launcher, das Laden von echtem GitHub und ein echter Tunnel. Mit einem echten NeoForge-Server hinter einem nachgebauten Tunnel, der nur Minecraft durchlässt, laufen Einrichtung, Status und Feedback.
+Stand: Die App (`app/` und `ui/`) ist mit dem Kern (`core/`) verbunden. Unter Linux ist sie mit einem eigenen Pack-Server durchgespielt, die Tests des Kerns laufen auch unter Windows. Noch nicht ausprobiert: die App unter Windows, echte Launcher, das Laden von echtem GitHub, ein eigener Server mit echter Domain und ein echter Tunnel. Mit einem echten NeoForge-Server hinter einem nachgebauten Tunnel, der nur Minecraft durchlässt, laufen Einrichtung, Status und Feedback.
 
 ## Ziel
 
@@ -22,7 +22,7 @@ packwiz liefert das Format, die App liest es selbst. Deshalb braucht es weder Pr
 
 1. App öffnen und die Einladung des Admins einfügen. Mit eingebauter Config-Datei reicht ein kurzer Code. Ohne Einladung verrät die App nicht, wo das Modpack liegt.
 2. Launcher werden gefunden. Bei genau einem geht es sofort los, bei mehreren fragt die App.
-3. Sie legt eine eigene Instanz an, installiert NeoForge, lädt die Mods von GitHub und trägt den Server in die Serverliste ein.
+3. Sie legt eine eigene Instanz an, installiert NeoForge, lädt das Modpack von GitHub oder vom eigenen Server des Admins und die Mods meist von Modrinth, und trägt den Server in die Serverliste ein.
 4. Danach passiert alles von selbst: Updates werden im Hintergrund geladen und installiert, anschließend kommt eine Benachrichtigung mit Link zum Changelog.
 
 ### Automatische Updates
@@ -56,7 +56,7 @@ Der Weg zum Admin führt über den Minecraft-Port. Die App beginnt wie eine Stat
 
 ### Neue Versionen der App
 
-App und Server-Programm holen sie aus den Releases dieses Repos, geprüft mit der Prüfsumme von GitHub. Dafür muss es öffentlich sein. Zusätzlich kann der Admin eigene Pakete neben dem Modpack verteilen, unterschrieben mit seinem Schlüssel. Die App lädt neue Versionen im Hintergrund und installiert sie, sobald das Fenster zu ist, oder sofort auf Knopfdruck. Klappt das einmal nicht, versucht sie es nur noch auf Wunsch. Beim deb-Paket klickt der Spieler auf „Jetzt installieren“, weil Linux nach dem Passwort fragt. Das Server-Programm erneuert sich vor dem Abgleich der Mods.
+App und Server-Programm suchen sie an zwei Stellen: in den Releases dieses Repos, geprüft mit der Prüfsumme von GitHub (dafür muss es öffentlich sein), und neben dem Modpack am Speicherort, unterschrieben mit dem Schlüssel des Admins. Die neuere Version gewinnt, bei Gleichstand der eigene Server. Ist eine Stelle nicht erreichbar, reicht die andere. Der Admin kopiert die Versionen von GitHub dorthin oder verteilt eigene Pakete. Die App lädt neue Versionen im Hintergrund und installiert sie, sobald das Fenster zu ist, oder sofort auf Knopfdruck. Klappt das einmal nicht, versucht sie es nur noch auf Wunsch. Beim deb-Paket klickt der Spieler auf „Jetzt installieren“, weil Linux nach dem Passwort fragt. Das Server-Programm erneuert sich vor dem Abgleich der Mods.
 
 ### Server
 
@@ -129,9 +129,13 @@ Helligkeit (System, Hell, Dunkel) und Farbthema sind getrennt wählbar: Kupfer, 
 
 ### Ablauf
 
-**Empfohlen: Release auf GitHub.** Der Admin exportiert das Modpack als `.mrpack` und hängt es an ein Release. Das neueste gilt. Wird es gelöscht, gilt wieder das davor. Eine Unterschrift gibt es dabei nicht, der Schutz ist das GitHub-Konto.
+Der Speicherort ist GitHub oder ein eigener Webserver, beide sind gleichwertig. Wie man sie einrichtet, steht in [speicherort.md](speicherort.md).
 
-**Oder aus der App**, mit Vergleich und Unterschrift:
+**Release auf GitHub.** Der Admin exportiert das Modpack als `.mrpack` und hängt es an ein Release. Das neueste gilt. Wird es gelöscht, gilt wieder das davor. Eine Unterschrift gibt es dabei nicht, der Schutz ist das GitHub-Konto.
+
+**Eigener Server.** Ein beliebiger Webserver mit https, der nicht der Minecraft-Server sein muss. Der Admin wählt die `.mrpack` in der App, sie wird unterschrieben und hochgeladen (`psychose serve`) oder in einen Ordner für SFTP geschrieben.
+
+**Oder aus einer Instanz**, mit Vergleich und Unterschrift:
 
 1. Die App findet die lokale Instanz mit dem Modpack und merkt sie sich als Quelle.
 2. Sie vergleicht den Ordner mit der letzten Version: neu, aktualisiert, entfernt.
@@ -155,7 +159,7 @@ Eine schädliche Mod sicher erkennen kann das nicht. Mods sind Programme mit vol
 
 ## Offene Punkte
 
-- **Speicherort:** Das Pack liegt als Release bei GitHub, siehe [speicherort.md](speicherort.md). Das Repo dafür muss noch angelegt werden.
+- **Speicherort:** GitHub oder eigener Server, siehe [speicherort.md](speicherort.md). Ein GitHub-Repo für das Pack oder ein Webserver muss noch eingerichtet werden.
 - **Mods außerhalb von Modrinth:** Die CurseForge-Schnittstelle braucht einen Schlüssel, der nicht in die Spieler-App gehört. Je Mod ist zu klären, ob sie verlinkt, mit Erlaubnis gehostet oder von Hand geladen wird.
 - **Signierung der App:** Ohne Zertifikat warnt Windows beim ersten Öffnen (SmartScreen). Entweder ein Zertifikat kaufen oder den Spielern eine kurze Anleitung geben.
 
