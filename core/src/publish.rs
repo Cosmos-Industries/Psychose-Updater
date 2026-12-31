@@ -6,7 +6,7 @@ use base64::{Engine, prelude::BASE64_STANDARD as B64};
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::{BTreeMap, BTreeSet}, fs, io::Read, path::{Path, PathBuf}};
+use std::{collections::{BTreeMap, BTreeSet}, fs, io::Read, path::{Path, PathBuf}, sync::Mutex};
 
 pub const MODRINTH: &str = "https://api.modrinth.com";
 
@@ -66,7 +66,7 @@ pub struct ModRule {
 
 /// Wohin hochgeladen wird. Gelesen wird immer über die öffentliche Adresse.
 pub enum Target {
-    Github { api: String, repo: String, branch: String, token: String, head: Option<String> },
+    Github { api: String, repo: String, branch: String, token: String, /** Stand des Branches, wandert mit jedem Hochladen weiter */ head: Mutex<Option<String>> },
     /// eigener Server mit `psychose serve`
     Server { base: String, token: String },
     /// Ordner eines vorhandenen Webservers oder zum Hochladen per SFTP
@@ -118,7 +118,7 @@ impl Target {
         let token = token.trim().to_string();
         Ok(match to {
             Location::Github { owner, repo, branch, api, .. } => {
-                Target::Github { api: format!("{api}/repos/{owner}/{repo}"), repo: format!("{owner}/{repo}"), branch: branch.clone(), token, head: None }
+                Target::Github { api: format!("{api}/repos/{owner}/{repo}"), repo: format!("{owner}/{repo}"), branch: branch.clone(), token, head: Mutex::new(None) }
             }
             Location::Web { base, .. } => Target::Server { base: base.clone(), token },
             Location::Releases { .. } => unreachable!(),
@@ -144,7 +144,7 @@ impl Target {
             404 => bail!("Den Branch {branch} gibt es in {repo} nicht"),
             _ => bail!("GitHub antwortet mit Fehler {code}: {}", http::short(&body)),
         };
-        *head = Some(sha.context("Unerwartete Antwort von GitHub")?);
+        *head.get_mut().unwrap() = Some(sha.context("Unerwartete Antwort von GitHub")?);
         Ok(())
     }
 
@@ -152,7 +152,7 @@ impl Target {
     pub fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
         match self {
             Target::Github { api, token, head, .. } => {
-                let head = head.as_ref().context("Nicht verbunden")?;
+                let head = head.lock().unwrap().clone().context("Nicht verbunden")?;
                 let auth = format!("Bearer {token}");
                 http::get_opt(&format!("{api}/contents/{}?ref={head}", encode(path)), &[("authorization", &auth), ("accept", "application/vnd.github.raw+json")], 32 << 20)
             }
@@ -184,6 +184,9 @@ impl Target {
                     match code {
                         200 | 201 | 204 => Ok(()),
                         401 => bail!("Der Server lehnt den Zugang ab. Stimmt PSYCHOSE_TOKEN?"),
+                        // Bis 0.1 nahm der Server nur die direkt folgende Nummer und keine .mrpack an
+                        409 if p == "latest.json" => bail!("{} Kommt das jedes Mal, läuft dort noch ein altes „psychose serve“. Dann zuerst das Programm auf dem Server erneuern.", http::short(&body)),
+                        404 | 405 => bail!("Der Server nimmt {p} nicht an. Dort muss „psychose serve“ ab Version 0.2.0 laufen."),
                         _ => bail!("{p} hochladen: Fehler {code}: {}", http::short(&body)),
                     }
                 };
@@ -194,7 +197,8 @@ impl Target {
                 put(last.0, last.1)
             }
             Target::Github { api, branch, token, head, .. } => {
-                let head = head.as_ref().context("Nicht verbunden")?;
+                let mut now = head.lock().unwrap();
+                let head = now.as_ref().context("Nicht verbunden")?;
                 let sha = |v: Value| v["sha"].as_str().map(String::from).context("Unerwartete Antwort von GitHub");
                 let commit = github(Method::Get, &format!("{api}/git/commits/{head}"), token, None)?;
                 let mut tree = commit["tree"]["sha"].as_str().context("Unerwartete Antwort von GitHub")?.to_string();
@@ -235,7 +239,10 @@ impl Target {
                 let c = sha(github(Method::Post, &format!("{api}/git/commits"), token, Some(json!({"message": message, "tree": tree, "parents": [head]})))?)?;
                 let (code, body) = github_raw(Method::Patch, &format!("{api}/git/refs/heads/{branch}"), token, Some(json!({"sha": c, "force": false})))?;
                 match code {
-                    200 => Ok(()),
+                    200 => {
+                        *now = Some(c);
+                        Ok(())
+                    }
                     422 => bail!("Inzwischen hat jemand anderes etwas veröffentlicht. Bitte noch einmal starten."),
                     _ => bail!("GitHub antwortet mit Fehler {code}: {}", http::short(&body)),
                 }
@@ -566,6 +573,8 @@ pub struct PackDraft<'a> {
     pub file: &'a Path,
     /// öffentliche Schlüssel weiterer Admins
     pub admins: &'a [String],
+    /// eigener Server für Berichte. Er gilt nur, wenn er auch im Modpack steht.
+    pub reports: &'a str,
     pub public: &'a Location,
     pub version: &'a str,
     pub notes: &'a str,
@@ -586,7 +595,9 @@ fn pack_name(file: &Path) -> String {
     if safe_rel(&name).is_ok() && name != ".mrpack" { name } else { "pack.mrpack".into() }
 }
 
-/// Die ganze Datei ist öffentlich, auch was der Updater beim Spieler weglässt
+const CHUNK: usize = 4 << 20;
+
+/// Die ganze Datei ist öffentlich, auch was der Updater beim Spieler weglässt. Nur in fertige Mods wird nicht hineingesehen.
 fn secrets(file: &Path, used: &[Item], warnings: &mut Vec<String>) -> Result<()> {
     let used: BTreeSet<&str> = used.iter().filter_map(|i| match &i.source {
         Fetch::Zip { name, .. } if i.managed.is_none() => Some(name.as_str()),
@@ -594,19 +605,27 @@ fn secrets(file: &Path, used: &[Item], warnings: &mut Vec<String>) -> Result<()>
     }).collect();
     let mut z = zip::ZipArchive::new(fs::File::open(file)?)?;
     for i in 0..z.len() {
-        let e = z.by_index(i)?;
+        let mut e = z.by_index(i)?;
         let name = e.name().to_string();
-        if !["overrides/", "client-overrides/", "server-overrides/"].iter().any(|p| name.starts_with(p)) || e.size() > 4 << 20 {
+        if e.is_dir() || name.to_ascii_lowercase().ends_with(".jar") {
             continue;
         }
-        let mut data = Vec::new();
-        e.take(4 << 20).read_to_end(&mut data)?;
-        let Ok(text) = std::str::from_utf8(&data) else { continue };
-        if let Some(what) = certain_secret(text) {
-            bail!("{name} enthält {what}. Das Modpack ist öffentlich, deshalb wurde nichts hochgeladen. Bitte beim Export abwählen.");
-        }
-        if used.contains(name.as_str()) && looks_secret(text) {
-            warnings.push(format!("{name} enthält vielleicht ein Passwort oder einen Token"));
+        let (mut data, mut warned) = (Vec::new(), !used.contains(name.as_str()));
+        loop {
+            let n = e.by_ref().take(CHUNK as u64).read_to_end(&mut data)?;
+            let text = String::from_utf8_lossy(&data);
+            if let Some(what) = certain_secret(&text) {
+                bail!("{name} enthält {what}. Das Modpack ist öffentlich, deshalb wurde nichts hochgeladen. Bitte beim Export abwählen.");
+            }
+            if !warned && std::str::from_utf8(&data).is_ok() && looks_secret(&text) {
+                warnings.push(format!("{name} enthält vielleicht ein Passwort oder einen Token"));
+                warned = true;
+            }
+            if n < CHUNK {
+                break;
+            }
+            // Überlappen, falls etwas genau auf der Grenze liegt
+            data.drain(..data.len() - 1024);
         }
     }
     Ok(())
@@ -638,6 +657,8 @@ pub fn plan_pack(d: &PackDraft, target: &Target, key: &SigningKey) -> Result<Pla
     let (old, compare) = match old {
         None => (Meta::default(), true),
         Some(Ok(m)) => (m, true),
+        // Der Changelog steht nur dort, ohne ihn wäre er für immer weg
+        Some(Err(e)) if before.as_ref().is_some_and(|l| l.format == 1) => return Err(e.context("Die letzte Version ließ sich nicht lesen")),
         Some(Err(e)) => {
             warnings.push(format!("Die Änderungen ließen sich nicht vergleichen: {e:#}"));
             (Meta { changelog: before.as_ref().map(|l| l.changelog.clone()).unwrap_or_default(), ..Default::default() }, false)
@@ -663,6 +684,9 @@ pub fn plan_pack(d: &PackDraft, target: &Target, key: &SigningKey) -> Result<Pla
     secrets(d.file, &release.items, &mut warnings)?;
     if digest_file("sha256", d.file)? != hash {
         bail!("Die Datei wird gerade verändert. Bitte noch einmal starten.");
+    }
+    if !d.reports.is_empty() && release.meta.reports != d.reports {
+        warnings.push(format!("Berichte gehen nicht an {}. Das gilt nur, wenn im Modpack in config/psychose-regeln.toml steht: reports = \"{}\"", d.reports, d.reports));
     }
     for m in release.meta.mods.iter().filter(|m| m.project.is_none()) {
         warnings.push(format!("{} ist nicht bei Modrinth veröffentlicht. Nur mitliefern, wenn du der Quelle vertraust", m.name));

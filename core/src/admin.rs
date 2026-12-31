@@ -13,8 +13,24 @@ pub struct Admin {
     blocked: Option<Instant>,
     /// Änderungen, die der Admin zuletzt gesehen hat
     seen: Option<Vec<String>>,
-    /// zuletzt geprüfte .mrpack-Datei und ihre Prüfsumme
-    pack: Option<(PathBuf, String)>,
+    /// zuletzt geprüfte .mrpack-Datei
+    pack: Option<Checked>,
+}
+
+/// Was der Admin beim Prüfen gesehen hat. Nur genau das wird veröffentlicht.
+#[derive(Clone, PartialEq)]
+struct Checked {
+    file: PathBuf,
+    sha256: String,
+    previous: Option<u64>,
+    changes: Vec<String>,
+    warnings: Vec<String>,
+}
+
+impl Checked {
+    fn new(file: &Path, p: &Plan) -> Checked {
+        Checked { file: file.into(), sha256: p.latest.pack_sha256.clone(), previous: p.latest.previous, changes: p.changes.iter().map(Change::to_string).collect(), warnings: p.warnings.clone() }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -627,7 +643,8 @@ impl Engine {
             bail!("Bei GitHub-Releases lädst du die .mrpack-Datei selbst als Release hoch.");
         }
         let target = self.open_target(&to, c.folder, say)?;
-        let d = PackDraft { file, admins: &self.rules()?.admins, public: &to, version, notes, modrinth: &self.modrinth, time: history::now(), progress: say };
+        let rules = self.rules()?;
+        let d = PackDraft { file, admins: &rules.admins, reports: &rules.reports, public: &to, version, notes, modrinth: &self.modrinth, time: history::now(), progress: say };
         f(plan_pack(&d, &target, key)?, &target)
     }
 
@@ -650,7 +667,7 @@ impl Engine {
                     }
                 }
                 let bytes: usize = p.files.iter().map(|f| f.1.len()).sum();
-                self.admin().pack = Some((file.clone(), p.latest.pack_sha256.clone()));
+                self.admin().pack = Some(Checked::new(&file, &p));
                 Ok(json!({"previous": p.previous, "next": next, "changes": p.changes, "warnings": p.warnings, "files": p.files.len(), "bytes": bytes, "file": file}))
             })
         });
@@ -672,15 +689,18 @@ impl Engine {
         let title = format!("Version {version} wird veröffentlicht");
         let upload = |p: &Plan, target: &Target, say: &(dyn Fn(Step) + Sync)| target.upload(&p.files, ("latest.json", &sign::seal(&p.latest, key)?), &format!("Version {version}"), say);
         if let Some(file) = a.file {
-            let seen = self.admin().pack.clone().filter(|p| p.0 == file).context("Bitte zuerst die Datei prüfen")?.1;
+            let seen = self.admin().pack.clone().filter(|p| p.file == file).context("Bitte zuerst die Datei prüfen")?;
             let changed = "Die Datei hat sich seit dem Prüfen geändert. Bitte noch einmal prüfen.";
-            if digest_file("sha256", &file)? != seen {
+            if digest_file("sha256", &file)? != seen.sha256 {
                 bail!(changed);
             }
             let list = self.job(&title, |say| {
                 self.pack_draft(key, &file, version, notes, say, |p, target| {
-                    if p.latest.pack_sha256 != seen {
+                    if p.latest.pack_sha256 != seen.sha256 {
                         bail!(changed);
+                    }
+                    if Checked::new(&file, &p) != seen {
+                        bail!("Seit dem Prüfen hat sich am Speicherort etwas geändert. Bitte prüfe die Datei noch einmal.");
                     }
                     upload(&p, target, say)?;
                     Ok(p.changes)

@@ -161,6 +161,9 @@ enum Cmd {
         /// Statt hochzuladen in diesen Ordner schreiben
         #[arg(long)]
         folder: Option<PathBuf>,
+        /// Nur nötig, wenn dort mehrere Admins eingetragen sind
+        #[arg(long, default_value = "pack-regeln.toml")]
+        rules: PathBuf,
         #[arg(long, default_value = "admin.key.json")]
         key: PathBuf,
     },
@@ -534,8 +537,8 @@ fn run(cli: Cli) -> Result<()> {
                     Some(v) => v,
                     None => releases::version_id(file)?,
                 };
-                let admins = rules.map(|r| r.admins).unwrap_or_default();
-                plan_pack(&PackDraft { file, admins: &admins, public: &to, version: version.trim(), notes: &notes, modrinth: MODRINTH, time, progress: &show }, &target, &key)?
+                let rules = rules.unwrap_or_default();
+                plan_pack(&PackDraft { file, admins: &rules.admins, reports: &rules.reports, public: &to, version: version.trim(), notes: &notes, modrinth: MODRINTH, time, progress: &show }, &target, &key)?
             } else {
                 let (source, rules, version) = (source.context("--source fehlt")?, rules.context("Regeln fehlen")?, version.context("--version fehlt")?);
                 plan(&Draft { source: &source, rules: &rules, public: &to, version: &version, notes: &notes, modrinth: MODRINTH, time, progress: &show }, &target, &key)?
@@ -560,12 +563,18 @@ fn run(cli: Cli) -> Result<()> {
             target.upload(&p.files, ("latest.json", &sign::seal(&p.latest, &key)?), &format!("Version {version}"), &show)?;
             println!("Version {version} ist veröffentlicht");
         }
-        Cmd::Mirror { to, folder, key } => {
+        Cmd::Mirror { to, folder, rules, key } => {
+            // Vielleicht hat ein anderer Admin die Version unterschrieben, die schon dort liegt
+            let admins = match std::fs::read_to_string(&rules) {
+                Ok(raw) => toml::from_str::<Rules>(&raw).with_context(|| format!("{} ist ungültig", rules.display()))?.admins,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+                Err(e) => return Err(e).with_context(|| format!("{} lesen", rules.display())),
+            };
             let key = sign::unlock(&key, &code("Admin-Code: ")?)?;
             let mut target = Target::new(&to, folder, std::env::var("PSYCHOSE_TOKEN").ok())?;
             target.connect()?;
             let time = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-            let (app, server) = appupdate::mirror(&appupdate::project(), &target, &[], &key, time, &show)?;
+            let (app, server) = appupdate::mirror(&appupdate::project(), &target, &admins, &key, time, &show)?;
             for (name, v) in [("App", app), ("Server-Programm", server)] {
                 match v {
                     Some(v) => println!("{name} {v} kopiert"),

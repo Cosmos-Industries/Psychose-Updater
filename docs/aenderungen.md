@@ -16,6 +16,7 @@ Alle Versionen von App und Server-Programm, die neueste zuerst.
 - Neuer Befehl `psychose publish --mrpack`: veröffentlicht eine `.mrpack`-Datei auf dem eigenen Server.
 - Neuer Befehl `psychose mirror`: kopiert neue Versionen von App und Server-Programm von GitHub auf den eigenen Server.
 - `psychose setup --einladung` funktioniert jetzt. Vorher ging die Adresse aus der Einladung verloren.
+- **Wichtig, wenn du schon `psychose serve` nutzt:** Zuerst dort das neue Programm einsetzen, dann mit der App 0.2.0 veröffentlichen. Die alte Fassung lehnt neue Versionen ab.
 
 ## App 0.1.0
 

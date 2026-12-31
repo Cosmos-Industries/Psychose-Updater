@@ -106,6 +106,8 @@ server {
 
 **5. In the app**, choose “Eigener Server” under “Speicherort”, enter “Adresse” (Address) and “Zugangstoken”, save and click “Verbindung testen” (Test connection).
 
+**New version of `psychose serve`:** The service doesn't update itself. Replace `/usr/local/bin/psychose` with the new file and restart it with `sudo systemctl restart psychose`. The app from 0.2.0 on needs at least 0.2.0 there too.
+
 ### Option 2: webspace with folder / SFTP
 
 No program runs on the server here. It only serves files. In the app you choose “Ordner / SFTP”, enter “Öffentliche Adresse” (public address), pick a folder on your PC with “Ordner wählen” (choose folder), publish and upload the contents with SFTP, FTP or rsync. If the folder already is the web folder, there's nothing to upload.
@@ -217,6 +219,8 @@ Use exactly one of `--mrpack` and `--source`.
 ```bash
 psychose mirror --to https://pack.example.de --key admin.key.json
 ```
+
+With several admins the command needs the `pack-regeln.toml` with their keys (`--rules`), otherwise it won't recognise their signature.
 
 **Start the server** (see above):
 

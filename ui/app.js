@@ -73,7 +73,7 @@ const pill=spring(y=>{const p=$(".pill");if(p)p.style.transform=`translateY(${y}
 async function go(view){S.view=view;S.q="";await load();draw(true);askServer();main.scrollTop=0;main.focus({preventScroll:true})}
 let navHtml="";
 function nav(){
-  const list=isSetup()?[["setup","Einrichtung"],["history","Verlauf"]]:VIEWS[S.role].filter(v=>!(S.role==="admin"&&S.admin?.release&&v[0]==="mods")),bad=D.problems.length+used().filter(l=>l.hint).length;
+  const list=isSetup()?[["setup","Einrichtung"],["history","Verlauf"]]:VIEWS[S.role].filter(v=>!(S.role==="admin"&&(S.admin?.release||S.way==="mrpack")&&v[0]==="mods")),bad=D.problems.length+used().filter(l=>l.hint).length;
   const count={home:bad,publish:found()?.changes?.length||0,reports:S.reports?.list?.length||0};
   const h=`<span class="pill"></span>`+list.map(([id,n])=>`<button data-go="${id}" ${id===S.view?'aria-current="page"':""}>${n}${count[id]?`<span class="count">${count[id]}</span>`:""}</button>`).join("");
   if(h!==navHtml){navHtml=h;$("#nav").innerHTML=h;const b=$("[aria-current]",$("#nav"));if(b)pill.set(b.offsetTop);$(".pill").hidden=!b}
@@ -254,7 +254,7 @@ const PAGE={
     <div class="row-btn"><button class="btn main">Speichern</button><button class="btn" type="button" data-act="test" ${t?.busy||!a.to?"disabled":""}>${t?.busy?"Wird getestet":"Verbindung testen"}</button></div>
     <p class="small soft" id="unsaved" hidden>Speichere zuerst, getestet wird der gespeicherte Speicherort.</p>
     <div role="status">${t&&!t.busy?`<p class="result ${t.ok?"ok":"bad"}"><span aria-hidden="true">${t.ok?"✓":"✕"}</span><span><b>${t.ok?"Verbindung klappt.":"Verbindung klappt nicht."}</b> ${esc(t.text)}</span></p>`:""}</div></section>
-    ${full?`<p class="note">„Inhalt“ und „Minecraft-Server“ gelten nur, wenn du aus der Instanz veröffentlichst. Bei einer .mrpack kommt beides aus dem Pack (<span class="mono">servers.dat</span>, <span class="mono">config/psychose-regeln.toml</span>).</p>
+    ${full?`<p class="note">„Inhalt“, „Minecraft-Server“ und „Eigener Server für Berichte“ gelten nur, wenn du aus der Instanz veröffentlichst. Bei einer .mrpack kommt das aus dem Pack, genau wie die Kategorien der Mods (<span class="mono">servers.dat</span>, <span class="mono">config/psychose-regeln.toml</span>).</p>
     <section class="sec"><h2>Inhalt</h2><div class="list">
     ${field("minecraft","Minecraft","",a.minecraft)}${field("neoforge","NeoForge","Wird aus dem Launcher übernommen, wenn möglich.",a.neoforge)}
     ${field("include","Mitliefern","Ordner neben den Mods, mit Komma getrennt.",a.include.join(", "))}${field("exclude","Nie mitliefern","",a.exclude.join(", "))}</div></section>

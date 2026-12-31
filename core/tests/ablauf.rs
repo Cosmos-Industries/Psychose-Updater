@@ -1604,7 +1604,7 @@ fn pack_file(w: &World, name: &str, version: &str, mods: Vec<Value>, over: &[(&s
 }
 
 fn plan_file(w: &World, t: &Target, file: &Path, version: &str, notes: &str) -> anyhow::Result<Plan> {
-    let d = PackDraft { file, admins: &[], public: &w.at, version, notes, modrinth: &w.modrinth, time: psychose::history::now(), progress: &|_| {} };
+    let d = PackDraft { file, admins: &[], reports: "", public: &w.at, version, notes, modrinth: &w.modrinth, time: psychose::history::now(), progress: &|_| {} };
     plan_pack(&d, t, &w.key)
 }
 
@@ -1695,6 +1695,17 @@ fn mrpack_ablauf(kind: &str) {
         let e = plan_file(&w, &w.target(), &bad, "2.0", "").err().unwrap().to_string();
         assert!(e.contains("GitHub-Token"), "{place}: {e}");
     }
+    // Auch nicht in großen, in binären und in ganz anderen Dateien
+    let gross = format!("{}\n{token}", "zeile\n".repeat(1 << 20));
+    let binaer = [&[0xff, 0xfe, 0][..], token.as_bytes()].concat();
+    for (place, data) in [("overrides/logs/debug.log", gross.as_bytes()), ("overrides/config/x.dat", &binaer), ("notiz.txt", token.as_bytes())] {
+        let bad = pack_file(&w, "boese.mrpack", "2.0", vec![mr_mod(&w, "create-2.jar", "Create", "create 2", "required")], &[(place, data)]);
+        assert!(plan_file(&w, &w.target(), &bad, "2.0", "").err().unwrap().to_string().contains("GitHub-Token"), "{place}");
+    }
+    // Ein Server für Berichte, der nicht im Modpack steht, bekäme nichts
+    let gut = pack_file(&w, "gut.mrpack", "2.0", vec![mr_mod(&w, "create-2.jar", "Create", "create 2", "required")], &[]);
+    let d = PackDraft { file: &gut, admins: &[], reports: "https://berichte.example.de", public: &w.at, version: "2.0", notes: "", modrinth: &w.modrinth, time: 1, progress: &|_| {} };
+    assert!(plan_pack(&d, &w.target(), &w.key).unwrap().warnings.iter().any(|x| x.contains("berichte.example.de")));
     // Was die Spieler nicht lesen könnten, geht gar nicht erst hoch
     let bad = pack_file(&w, "boese.mrpack", "2.0", vec![mr_mod(&w, "create-2.jar", "Create", "create 2", "required")], &[("overrides/config/x.exe", b"x")]);
     assert!(plan_file(&w, &w.target(), &bad, "2.0", "").err().unwrap().to_string().contains("Programm"));
@@ -1702,7 +1713,7 @@ fn mrpack_ablauf(kind: &str) {
 
     // Bei release: lädt der Admin selbst hoch
     let release: Location = "release:o/r".parse().unwrap();
-    let d = PackDraft { file: &v2, admins: &[], public: &release, version: "3", notes: "", modrinth: &w.modrinth, time: 1, progress: &|_| {} };
+    let d = PackDraft { file: &v2, admins: &[], reports: "", public: &release, version: "3", notes: "", modrinth: &w.modrinth, time: 1, progress: &|_| {} };
     assert!(plan_pack(&d, &w.target(), &w.key).err().unwrap().to_string().contains("Release auf GitHub"));
 
     // Veränderte Datei auf dem Server fällt auf
@@ -1906,6 +1917,12 @@ fn kopieren_und_server_programm_vom_eigenen_server() {
     assert!(ordner.join("app.json").is_file() && ordner.join("server-app.json").is_file());
     assert_eq!(copy(&Target::Folder(ordner)), (None, None));
 
+    // Bei GitHub baut der zweite Commit auf dem ersten auf
+    let g = World::new("github");
+    g.publish("1");
+    assert_eq!(copy(&g.target()), (Some("0.2.0".into()), Some("9.0.0".into())));
+    assert_eq!(copy(&g.target()), (None, None));
+
     if cfg!(target_os = "linux") {
         let exe = w.tmp.path().join("psychose-bin");
         fs::write(&exe, "alt").unwrap();
@@ -1971,6 +1988,16 @@ fn app_admin_mit_mrpack() {
     let v2 = pack_file(&w, "p2.mrpack", "4.0", vec![mr_mod(&w, "create-2.jar", "Create", "create 2", "required")], &[]);
     let c = go("pack", json!({"file": v2})).unwrap();
     assert!(c["next"] == "4.1" && c["previous"] == "4.0", "{c}");
+    // Inzwischen veröffentlicht ein anderer Admin: nicht blind überschreiben
+    let neu = pack_file(&w, "p3.mrpack", "4.0.1", vec![mr_mod(&w, "create-3.jar", "Create", "create 3", "required")], &[]);
+    let vorher = fs::read(dir.join("latest.json")).unwrap();
+    go("pack", json!({"file": neu})).unwrap();
+    go("publish", json!({"version": "4.0.1", "notes": "", "file": neu})).unwrap();
+    go("pack", json!({"file": v2})).unwrap();
+    let nachher = fs::read(dir.join("latest.json")).unwrap();
+    fs::write(dir.join("latest.json"), vorher).unwrap();
+    assert!(go("publish", json!({"version": "4.1", "notes": "", "file": v2})).unwrap_err().to_string().contains("noch einmal"));
+    fs::write(dir.join("latest.json"), nachher).unwrap();
 
     assert_eq!(go("mirror", json!({})).unwrap(), json!({"app": "0.2.0", "server": "0.3.0"}));
     assert_eq!(go("mirror", json!({})).unwrap(), json!({"app": null, "server": null}));
