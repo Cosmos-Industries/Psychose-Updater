@@ -3,7 +3,9 @@ Ein automatischer Updater für das Client Modpack der TGI, für Windows und Linu
 
 Er richtet das Modpack im vorhandenen Launcher ein, hält es bei jedem Spielstart aktuell und trägt den Server in die Serverliste ein. Tasten, Configs, Welten und eigene Mods bleiben erhalten.
 
-**Stand:** Unter Linux durchgespielt. Die App unter Windows, echte Launcher, echtes GitHub und ein echter Tunnel sind noch nicht ausprobiert. Fertige Pakete gibt es als Alpha unter [Releases](https://github.com/Cosmos-Industries/Psychose-Updater/releases).
+Das Modpack und neue Versionen des Updaters kommen wahlweise von GitHub oder von einem eigenen Webserver mit https, der nicht der Minecraft-Server sein muss.
+
+**Stand:** Alpha. Unter Linux durchgespielt. Die App unter Windows, echte Launcher, echtes GitHub, ein eigener Server mit echter Domain und ein echter Tunnel sind noch nicht ausprobiert. Fertige Pakete gibt es als Alpha unter [Releases](https://github.com/Cosmos-Industries/Psychose-Updater/releases).
 
 Webseite mit Downloads und Doku: https://cosmos-industries.github.io/Psychose-Updater/ (Deutsch und Englisch)
 
@@ -17,12 +19,13 @@ Klappt etwas nicht, sagt die App warum und bietet „Fehler melden“ an. Wünsc
 
 ## Für den Admin
 
-Modpack als `.mrpack` exportieren und auf GitHub als Release hochladen, mehr braucht es für eine neue Version nicht. Die Einrichtung steht Schritt für Schritt in der [Anleitung für den Server-Admin](docs/server-admin.md).
+Modpack als `.mrpack` exportieren und entweder auf GitHub als Release hochladen oder in der App auf dem eigenen Server veröffentlichen. Die Einrichtung steht Schritt für Schritt in der [Anleitung für den Server-Admin](docs/server-admin.md).
 
 ## Mehr
 
 - [Konzept](docs/konzept.md)
-- [Speicherort, Server und Spieler einrichten](docs/speicherort.md)
+- [Speicherort, Server und Spieler einrichten](docs/speicherort.md) ([English](docs/en/storage.md))
+- [Änderungen](docs/aenderungen.md) ([Changelog](docs/en/changelog.md))
 - `core/`: der Kern, auch als Befehl `psychose` für Server und Admin
 - `core/helfer/`: die Starthilfe, die den Updater vor dem Spiel startet. Nach Änderungen `core/helfer/bauen.sh` ausführen
 - `app/`: die App mit Oberfläche (Tauri 2)
@@ -56,5 +59,6 @@ GitHub sucht zusätzlich in jedem Pull Request, dann läge das Geheimnis aber sc
 ## Neue Version herausgeben
 
 1. Nummer in `app/Cargo.toml` und `app/Cargo.lock` (App) oder `core/Cargo.toml` und den beiden `Cargo.lock` (Server) erhöhen, zum Beispiel auf `0.1.1`.
-2. Auf `main` mergen. GitHub baut und testet alles und legt das Release an, wenn es die Nummer noch nicht gibt. Ob es eine Alpha ist, steht oben in `.github/workflows/release.yml`.
-3. Apps und Server erneuern sich danach von selbst. Das geht nur, solange dieses Repo öffentlich ist.
+2. In `docs/aenderungen.md` und `docs/en/changelog.md` oben einen Abschnitt schreiben, `## App 0.1.1` oder `## Server 0.1.1`, mit mindestens einem Punkt. Ohne ihn lehnt GitHub den Bau ab. Lokal prüft das `python3 .github/changelog.py pruefen`.
+3. Auf `main` mergen. GitHub baut und testet alles und legt das Release an, wenn es die Nummer noch nicht gibt. Ob es eine Alpha ist, steht oben in `.github/workflows/release.yml`.
+4. Apps und Server erneuern sich danach von selbst. Das geht nur, solange dieses Repo öffentlich ist.

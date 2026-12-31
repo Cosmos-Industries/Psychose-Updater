@@ -13,13 +13,16 @@ pub struct Latest {
     pub format: u32,
     /// steigt mit jeder Veröffentlichung, damit niemand eine alte Version unterschieben kann
     pub sequence: u64,
+    /// Nummer, auf der diese Version aufbaut, bei der ersten 0. So merkt der Server, wenn zwei Admins gleichzeitig veröffentlichen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<u64>,
     pub version: String,
-    /// Ordner mit pack.toml und psychose.json
+    /// Ordner mit pack.toml und psychose.json, bei `format` 2 die .mrpack-Datei
     pub path: String,
     pub pack_sha256: String,
     pub meta_sha256: String,
-    /// nur bei Modpack-Releases, sonst steht der Changelog in psychose.json
-    #[serde(skip)]
+    /// nur bei .mrpack-Dateien, sonst steht der Changelog in psychose.json
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changelog: Vec<Entry>,
 }
 

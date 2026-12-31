@@ -81,7 +81,7 @@ header nav a:active,header nav a[aria-current]{background:rgb(255 255 255/.17)}
 .node{background:var(--panel);border-radius:var(--r);padding:1.15rem 1.3rem;box-shadow:0 0 0 1px var(--line)}
 .node b{display:block;font-size:1.1875rem;letter-spacing:-.01em}.node span{color:var(--soft);display:block;margin-top:.2rem}
 .a{grid-area:1/1/3/2}.b{grid-area:1/3}.c{grid-area:2/3}.d{grid-area:1/5/3/6}.w1{grid-area:1/2/3/3}.w2{grid-area:1/4/3/5}
-.node.a,.node.d{background:var(--deep);color:#fff;box-shadow:none}.node.a span,.node.d span{color:#d9efec}
+.node.a,.node.d{background:var(--deep);color:#fff;box-shadow:none}.node.a span,.node.d span{color:#d9efec}.node.a a{color:#fff}
 .wire{width:6rem;height:20rem;fill:none;stroke:var(--line);stroke-width:4}
 .wire .go{stroke:var(--accent);stroke-width:12;stroke-dasharray:6.5 200;stroke-dashoffset:7;opacity:0}
 .flow.on .go{animation:go 3.2s linear infinite}.flow.on .w2 .go{animation-name:go2}
@@ -105,6 +105,7 @@ dt{font-weight:660;font-size:1.125rem;letter-spacing:-.008em}dd{color:var(--soft
 .page{padding-block:clamp(3rem,6vw,5rem) 6rem;min-height:70vh}
 .page h1,.prose h1{font-size:clamp(2.1rem,4.4vw,3.25rem)}
 .page .seg{margin-top:2rem}
+.log{max-width:44rem}.log h2{border-top:1px solid var(--line);padding-top:2rem;margin-top:2.5rem}
 .rel{padding:1.75rem 0;border-bottom:1px solid var(--line)}
 .rel h2{font-size:1.375rem;letter-spacing:-.014em;display:flex;flex-wrap:wrap;gap:.35rem .7rem;align-items:center}
 .tag{font-size:.8125rem;letter-spacing:.005em;font-weight:620;background:var(--fill);border-radius:99px;padding:.12rem .65rem}.tag.new{background:var(--accent);color:var(--on-accent)}
@@ -129,7 +130,7 @@ table{border-collapse:collapse;width:100%;font-size:.9375rem}th,td{text-align:le
 
 footer{background:var(--night);color:#cfe6e2;font-size:.9375rem}
 footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:1rem 3rem;padding-block:2.25rem}
-footer p:first-child{max-width:32rem}footer a{color:#fff;margin-right:1.25rem}
+footer p:first-child{max-width:32rem}footer a{color:#fff;margin-right:1.25rem;white-space:nowrap}
 
 @media (max-width:54rem){
   .hero-grid{grid-template-columns:1fr;padding-top:0}

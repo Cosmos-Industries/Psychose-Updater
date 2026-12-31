@@ -5,11 +5,16 @@ use anyhow::{Context, Result, anyhow, bail};
 use std::{fs, io::Read, net::SocketAddr, path::PathBuf, sync::{Arc, Mutex}, time::{Duration, Instant, UNIX_EPOCH}};
 use tiny_http::{Header, Method, Request, Response, Server};
 
-const MAX: u64 = 512 << 20;
+pub const MAX: u64 = 512 << 20;
 const MAX_INDEX: u64 = 4 << 20;
 /// Fehlerberichte darf jeder Spieler schicken, deshalb sind Größe, Zahl und Tempo begrenzt.
 const REPORTS: usize = 200;
 const PER_HOUR: usize = 40;
+
+/// Dateien, die sich ändern und auf alles andere zeigen
+fn index(path: &str) -> bool {
+    ["latest.json", appupdate::INDEX, appupdate::SERVER_INDEX].contains(&path)
+}
 
 pub struct Host {
     server: Arc<Server>,
@@ -61,12 +66,12 @@ impl Host {
             let _ = rq.respond(Response::from_string(text).with_status_code(code).with_header(Header::from_bytes("Cache-Control", "no-store").unwrap()));
             return;
         }
-        let allowed = |p: &str| p == "latest.json" || p == appupdate::INDEX || ["app/", "versions/", "files/"].iter().any(|d| p.starts_with(d));
+        let allowed = |p: &str| index(p) || ["app/", "versions/", "files/", "packs/"].iter().any(|d| p.starts_with(d));
         let path = decode(&path).ok().filter(|p| allowed(p));
         let res = match (rq.method().clone(), path) {
             (Method::Get | Method::Head, Some(p)) => match fs::File::open(self.dir.join(&p)) {
                 Ok(f) if f.metadata().is_ok_and(|m| m.is_file()) => {
-                    let cache = if p == "latest.json" || p == appupdate::INDEX { "no-cache" } else { "public, max-age=31536000, immutable" };
+                    let cache = if index(&p) { "no-cache" } else { "public, max-age=31536000, immutable" };
                     let h = |k: &str, v: &str| Header::from_bytes(k, v).unwrap();
                     let r = Response::from_file(f)
                         .with_header(h("Cache-Control", cache))
@@ -193,7 +198,7 @@ impl Host {
         if rq.body_length().is_some_and(|l| l as u64 > MAX) {
             bail!("Datei ist zu groß");
         }
-        if path != "latest.json" && path != appupdate::INDEX {
+        if !index(path) {
             return self.store_file(rq, path);
         }
         let mut data = Vec::new();
@@ -207,12 +212,12 @@ impl Host {
         if old.as_ref() == Some(&data) {
             return Ok(()); // wiederholter Versuch nach Verbindungsabbruch
         }
-        if path == appupdate::INDEX {
-            let new = appupdate::open(&data, &self.keys)?;
+        if path != "latest.json" {
+            let new = appupdate::open_index(path, &data, &self.keys)?;
             if let Some(o) = old
-                && !appupdate::newer(&new.app, &appupdate::open(&o, &self.keys).context("Vorhandene app.json")?.app)
+                && !appupdate::newer(&new.app, &appupdate::open_index(path, &o, &self.keys).with_context(|| format!("Vorhandene {path}"))?.app)
             {
-                bail!("Diese Version der App ist nicht neuer als die vorhandene");
+                bail!("Diese Version ist nicht neuer als die vorhandene");
             }
             if let Some(f) = new.files.values().find(|f| !appupdate::check(&self.dir.join(&f.path), f)) {
                 bail!("{} fehlt oder passt nicht", f.path);
@@ -221,10 +226,18 @@ impl Host {
         }
         let new = sign::open(&data, &self.keys)?;
         let before = old.map(|o| sign::open(&o, &self.keys)).transpose().context("Vorhandene latest.json")?.map_or(0, |l| l.sequence);
-        if new.sequence != before + 1 {
+        // Ohne `previous` kommt die Datei von einem älteren Updater, der nur weiterzählt
+        let next = new.previous == Some(before) || new.previous.is_none() && new.sequence == before + 1;
+        if new.sequence <= before || !next {
             bail!("Inzwischen hat jemand anderes etwas veröffentlicht. Bitte noch einmal starten.");
         }
         safe_rel(&new.path)?;
+        if new.format == 2 {
+            if !new.path.starts_with("packs/") || digest_file("sha256", &self.dir.join(&new.path)).ok() != Some(new.pack_sha256) {
+                bail!("Das Modpack fehlt oder passt nicht zur neuen Version");
+            }
+            return write_atomic(&file, &data);
+        }
         for (f, h) in [("pack.toml", &new.pack_sha256), ("psychose.json", &new.meta_sha256)] {
             if digest_file("sha256", &self.dir.join(&new.path).join(f))? != *h {
                 bail!("{f} passt nicht zur neuen Version");

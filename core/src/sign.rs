@@ -1,5 +1,5 @@
 //! Unterschriften (Ed25519). Der Admin-Schlüssel liegt nur mit dem Code verschlüsselt auf der Platte.
-use crate::pack::Latest;
+use crate::{pack::Latest, util::safe_rel};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine, prelude::BASE64_STANDARD as B64};
 use chacha20poly1305::{ChaCha20Poly1305, KeyInit, aead::Aead};
@@ -118,8 +118,16 @@ pub fn verify(raw: &[u8], keys: &[String]) -> Result<String> {
 
 pub fn open(raw: &[u8], keys: &[String]) -> Result<Latest> {
     let l: Latest = serde_json::from_str(&verify(raw, keys)?)?;
-    if l.format != 1 {
-        bail!("Das Pack braucht eine neuere Version des Updaters");
+    match l.format {
+        1 => {}
+        // eine .mrpack-Datei, ihre Prüfsumme ist Pflicht
+        2 => {
+            safe_rel(&l.path)?;
+            if !l.path.ends_with(".mrpack") || l.pack_sha256.len() != 64 || !l.pack_sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+                bail!("latest.json ist ungültig");
+            }
+        }
+        _ => bail!("Das Pack braucht eine neuere Version des Updaters"),
     }
     Ok(l)
 }

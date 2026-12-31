@@ -2,6 +2,7 @@ name: Release
 # Landet auf main eine neue Versionsnummer, entsteht daraus ein Release: app/Cargo.toml für die App,
 # core/Cargo.toml für das Server-Programm. Apps und Server erneuern sich dann von selbst.
 # Von Hand geht es auch mit einem Tag wie client-v0.1.0-alpha oder server-v0.1.0-alpha.
+# Ohne Eintrag in docs/aenderungen.md und docs/en/changelog.md bricht alles gleich am Anfang ab.
 # Ein Release entsteht erst, wenn für beide Systeme alles gebaut und getestet ist.
 on:
   push:
@@ -36,6 +37,7 @@ jobs:
             done
           fi
           echo "Neu: ${tags:-nichts}"
+          for t in $tags; do python3 .github/changelog.py "$t" > /dev/null; done
           echo "tags=$(jq -cn --arg t "${tags:-}" '$t | split(" ") | map(select(. != ""))')" >> "$GITHUB_OUTPUT"
   build:
     needs: plan
@@ -73,7 +75,7 @@ jobs:
       - if: env.CLIENT != 'true'
         run: |
           cargo build --release --locked --bin psychose
-          cp pack-regeln.beispiel.toml ../docs/server-admin.md ../paket/
+          cp pack-regeln.beispiel.toml ../docs/server-admin.md ../docs/speicherort.md ../paket/
           cp target/release/psychose* ../paket/ 2>/dev/null || true
           rm -f ../paket/*.d ../paket/*.pdb
           cd ../paket && ./psychose --version
@@ -106,6 +108,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ matrix.tag }}
         run: |
+          python3 .github/changelog.py "$TAG" > text.md
           cd paket
           for f in *; do if [ "$f" != "${f// /-}" ]; then mv "$f" "${f// /-}"; fi; done
           sha256sum * > SHA256SUMS && cat SHA256SUMS
@@ -115,7 +118,7 @@ jobs:
           # Wer das Release schon auf der GitHub-Seite angelegt hat, bekommt die Dateien dazu
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" * --clobber
-            gh release edit "$TAG" --title "$titel" --notes-file "../docs/release-$k.md" "${pre[@]}"
+            gh release edit "$TAG" --title "$titel" --notes-file ../text.md "${pre[@]}"
           else
-            gh release create "$TAG" * --target "$GITHUB_SHA" --title "$titel" --notes-file "../docs/release-$k.md" "${pre[@]}"
+            gh release create "$TAG" * --target "$GITHUB_SHA" --title "$titel" --notes-file ../text.md "${pre[@]}"
           fi

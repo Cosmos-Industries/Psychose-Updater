@@ -1,12 +1,12 @@
 //! Vergleicht die lokale Instanz des Admins mit der letzten Version und veröffentlicht den neuen Stand.
 use crate::pruefen::forbidden;
-use crate::{http::{self, Method}, location::{Location, encode}, pack::*, sign, status::GameServer, step::{Progress, Step}, util::*};
+use crate::{http::{self, Method}, location::{Location, encode}, pack::*, releases, sign, status::GameServer, step::{Progress, Step}, util::*};
 use anyhow::{Context, Result, bail};
 use base64::{Engine, prelude::BASE64_STANDARD as B64};
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::{BTreeMap, BTreeSet}, fs, path::{Path, PathBuf}};
+use std::{collections::{BTreeMap, BTreeSet}, fs, io::Read, path::{Path, PathBuf}, sync::Mutex};
 
 pub const MODRINTH: &str = "https://api.modrinth.com";
 
@@ -66,7 +66,7 @@ pub struct ModRule {
 
 /// Wohin hochgeladen wird. Gelesen wird immer über die öffentliche Adresse.
 pub enum Target {
-    Github { api: String, repo: String, branch: String, token: String, head: Option<String> },
+    Github { api: String, repo: String, branch: String, token: String, /** Stand des Branches, wandert mit jedem Hochladen weiter */ head: Mutex<Option<String>> },
     /// eigener Server mit `psychose serve`
     Server { base: String, token: String },
     /// Ordner eines vorhandenen Webservers oder zum Hochladen per SFTP
@@ -118,9 +118,9 @@ impl Target {
         let token = token.trim().to_string();
         Ok(match to {
             Location::Github { owner, repo, branch, api, .. } => {
-                Target::Github { api: format!("{api}/repos/{owner}/{repo}"), repo: format!("{owner}/{repo}"), branch: branch.clone(), token, head: None }
+                Target::Github { api: format!("{api}/repos/{owner}/{repo}"), repo: format!("{owner}/{repo}"), branch: branch.clone(), token, head: Mutex::new(None) }
             }
-            Location::Web { base } => Target::Server { base: base.clone(), token },
+            Location::Web { base, .. } => Target::Server { base: base.clone(), token },
             Location::Releases { .. } => unreachable!(),
         })
     }
@@ -144,7 +144,7 @@ impl Target {
             404 => bail!("Den Branch {branch} gibt es in {repo} nicht"),
             _ => bail!("GitHub antwortet mit Fehler {code}: {}", http::short(&body)),
         };
-        *head = Some(sha.context("Unerwartete Antwort von GitHub")?);
+        *head.get_mut().unwrap() = Some(sha.context("Unerwartete Antwort von GitHub")?);
         Ok(())
     }
 
@@ -152,7 +152,7 @@ impl Target {
     pub fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
         match self {
             Target::Github { api, token, head, .. } => {
-                let head = head.as_ref().context("Nicht verbunden")?;
+                let head = head.lock().unwrap().clone().context("Nicht verbunden")?;
                 let auth = format!("Bearer {token}");
                 http::get_opt(&format!("{api}/contents/{}?ref={head}", encode(path)), &[("authorization", &auth), ("accept", "application/vnd.github.raw+json")], 32 << 20)
             }
@@ -165,7 +165,7 @@ impl Target {
         }
     }
 
-    /// Lädt alles hoch. `last` (latest.json oder app.json) kommt zuletzt, vorher sehen Spieler nichts von der neuen Version.
+    /// Lädt alles hoch. `last` (latest.json, app.json oder server-app.json) kommt zuletzt, vorher sehen Spieler nichts von der neuen Version.
     pub fn upload(&self, files: &[(String, Vec<u8>)], last: (&str, &[u8]), message: &str, progress: Progress) -> Result<()> {
         let (all, n) = (files.len() as u64, std::sync::atomic::AtomicU64::new(0));
         let step = |p: &str| progress(Step::of(format!("Lade {p} hoch"), n.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1, all));
@@ -184,6 +184,9 @@ impl Target {
                     match code {
                         200 | 201 | 204 => Ok(()),
                         401 => bail!("Der Server lehnt den Zugang ab. Stimmt PSYCHOSE_TOKEN?"),
+                        // Bis 0.1 nahm der Server nur die direkt folgende Nummer und keine .mrpack an
+                        409 if p == "latest.json" => bail!("{} Kommt das jedes Mal, läuft dort noch ein altes „psychose serve“. Dann zuerst das Programm auf dem Server erneuern.", http::short(&body)),
+                        404 | 405 => bail!("Der Server nimmt {p} nicht an. Dort muss „psychose serve“ ab Version 0.2.0 laufen."),
                         _ => bail!("{p} hochladen: Fehler {code}: {}", http::short(&body)),
                     }
                 };
@@ -194,7 +197,8 @@ impl Target {
                 put(last.0, last.1)
             }
             Target::Github { api, branch, token, head, .. } => {
-                let head = head.as_ref().context("Nicht verbunden")?;
+                let mut now = head.lock().unwrap();
+                let head = now.as_ref().context("Nicht verbunden")?;
                 let sha = |v: Value| v["sha"].as_str().map(String::from).context("Unerwartete Antwort von GitHub");
                 let commit = github(Method::Get, &format!("{api}/git/commits/{head}"), token, None)?;
                 let mut tree = commit["tree"]["sha"].as_str().context("Unerwartete Antwort von GitHub")?.to_string();
@@ -235,7 +239,10 @@ impl Target {
                 let c = sha(github(Method::Post, &format!("{api}/git/commits"), token, Some(json!({"message": message, "tree": tree, "parents": [head]})))?)?;
                 let (code, body) = github_raw(Method::Patch, &format!("{api}/git/refs/heads/{branch}"), token, Some(json!({"sha": c, "force": false})))?;
                 match code {
-                    200 => Ok(()),
+                    200 => {
+                        *now = Some(c);
+                        Ok(())
+                    }
                     422 => bail!("Inzwischen hat jemand anderes etwas veröffentlicht. Bitte noch einmal starten."),
                     _ => bail!("GitHub antwortet mit Fehler {code}: {}", http::short(&body)),
                 }
@@ -364,23 +371,24 @@ pub fn plan(d: &Draft, target: &Target, key: &SigningKey) -> Result<Plan> {
     keys.push(sign::public(key));
     (d.progress)(Step::new("Lade die letzte veröffentlichte Version"));
     let before = target.read("latest.json")?.map(|raw| sign::open(&raw, &keys)).transpose()?;
+    let mut warnings = Vec::new();
     let old: Meta = match &before {
-        Some(l) => {
-            let raw = target.read(&format!("{}/psychose.json", l.path))?.context("psychose.json der letzten Version fehlt")?;
-            if sha256(&raw) != l.meta_sha256 {
-                bail!("psychose.json der letzten Version ist verändert worden");
-            }
-            serde_json::from_slice(&raw)?
-        }
+        // Vorher war es eine .mrpack-Datei. Lässt sie sich nicht lesen, fehlt nur der Vergleich.
+        Some(l) if l.format == 2 => previous_meta(l, target, d.public, d.modrinth).unwrap_or_else(|e| {
+            warnings.push(format!("Die letzte Version ließ sich nicht lesen: {e:#}"));
+            Meta { changelog: l.changelog.clone(), ..Default::default() }
+        }),
+        Some(l) => previous_meta(l, target, d.public, d.modrinth)?,
         None => Meta::default(),
     };
     if d.version.trim().is_empty() || old.changelog.iter().any(|e| e.version == d.version) {
         bail!("Die Version {:?} gibt es schon oder sie ist leer", d.version);
     }
 
-    let base = format!("versions/{}-{}", before.as_ref().map_or(1, |l| l.sequence + 1), random_hex(4)?);
+    let sequence = next_sequence(before.as_ref(), d.time);
+    let base = format!("versions/{sequence}-{}", random_hex(4)?);
     let previous = before.as_ref().map(|l| l.version.clone());
-    let (mut files, mut index, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut files, mut index) = (Vec::new(), Vec::new());
     let versions: BTreeMap<String, String> = [("minecraft", &d.rules.minecraft), ("neoforge", &d.rules.neoforge)].into_iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
     let mut meta = Meta { versions: versions.clone(), reports: d.rules.reports.clone(), game: d.rules.server.clone(), ..Default::default() };
 
@@ -518,13 +526,183 @@ pub fn plan(d: &Draft, target: &Target, key: &SigningKey) -> Result<Plan> {
         versions,
     })?;
     let mb = serde_json::to_vec_pretty(&meta)?;
-    let latest = Latest { format: 1, sequence: before.map_or(1, |l| l.sequence + 1), version: d.version.into(), path: base.clone(), pack_sha256: ph, meta_sha256: sha256(&mb), changelog: vec![] };
+    let latest = Latest { format: 1, sequence, previous: Some(before.map_or(0, |l| l.sequence)), version: d.version.into(), path: base.clone(), pack_sha256: ph, meta_sha256: sha256(&mb), changelog: vec![] };
     files.extend([(format!("{base}/index.toml"), ib), (format!("{base}/pack.toml"), pb), (format!("{base}/psychose.json"), mb)]);
 
     // Der Stand muss sich so lesen lassen, wie ihn die Spieler lesen
     let by: BTreeMap<&str, &Vec<u8>> = files.iter().map(|(p, b)| (p.as_str(), b)).collect();
     Release::load(&latest, |p, _| by.get(p).map(|b| b.to_vec()).with_context(|| format!("{p} fehlt")))?;
     Ok(Plan { previous, latest, changes, warnings, files })
+}
+
+/// Zählt mindestens eins weiter und sonst mit der Uhr. So geht der Wechsel zwischen GitHub-Releases und eigenem Server in beide Richtungen.
+fn next_sequence(before: Option<&Latest>, time: u64) -> u64 {
+    before.map_or(0, |l| l.sequence).saturating_add(1).max(time)
+}
+
+/// Stand der letzten Version, egal auf welchem Weg sie veröffentlicht wurde
+fn previous_meta(l: &Latest, target: &Target, public: &Location, modrinth: &str) -> Result<Meta> {
+    if l.format == 1 {
+        let raw = target.read(&format!("{}/psychose.json", l.path))?.context("psychose.json der letzten Version fehlt")?;
+        if sha256(&raw) != l.meta_sha256 {
+            bail!("psychose.json der letzten Version ist verändert worden");
+        }
+        return Ok(serde_json::from_slice(&raw)?);
+    }
+    let tmp = std::env::temp_dir().join(format!("psychose-{}", random_hex(8)?));
+    let run = || -> Result<Meta> {
+        let file = match target {
+            Target::Folder(d) => {
+                let file = d.join(&l.path);
+                if digest_file("sha256", &file)? != l.pack_sha256 {
+                    bail!("Die .mrpack-Datei der letzten Version ist verändert worden");
+                }
+                file
+            }
+            _ => releases::fetch(&Latest { path: public.url(&l.path), ..l.clone() }, &tmp)?,
+        };
+        Ok(Meta { changelog: l.changelog.clone(), ..releases::read(l, &file, modrinth)?.meta })
+    };
+    let res = run();
+    let _ = fs::remove_dir_all(&tmp);
+    res
+}
+
+/// Eine fertige .mrpack-Datei, die veröffentlicht werden soll
+pub struct PackDraft<'a> {
+    pub file: &'a Path,
+    /// öffentliche Schlüssel weiterer Admins
+    pub admins: &'a [String],
+    /// eigener Server für Berichte. Er gilt nur, wenn er auch im Modpack steht.
+    pub reports: &'a str,
+    pub public: &'a Location,
+    pub version: &'a str,
+    pub notes: &'a str,
+    pub modrinth: &'a str,
+    pub time: u64,
+    pub progress: Progress<'a>,
+}
+
+/// Mehr Einträge behält latest.json nicht, und sie muss klein genug zum Laden bleiben
+const CHANGELOG: usize = 20;
+const LATEST_MAX: usize = 900 << 10;
+
+/// Name in der Adresse: nur Zeichen, die jeder Webserver versteht
+fn pack_name(file: &Path) -> String {
+    let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+    let stem: String = stem.chars().take(80).map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '-' }).collect();
+    let name = format!("{}.mrpack", stem.trim_start_matches('.'));
+    if safe_rel(&name).is_ok() && name != ".mrpack" { name } else { "pack.mrpack".into() }
+}
+
+const CHUNK: usize = 4 << 20;
+
+/// Die ganze Datei ist öffentlich, auch was der Updater beim Spieler weglässt. Nur in fertige Mods wird nicht hineingesehen.
+fn secrets(file: &Path, used: &[Item], warnings: &mut Vec<String>) -> Result<()> {
+    let used: BTreeSet<&str> = used.iter().filter_map(|i| match &i.source {
+        Fetch::Zip { name, .. } if i.managed.is_none() => Some(name.as_str()),
+        _ => None,
+    }).collect();
+    let mut z = zip::ZipArchive::new(fs::File::open(file)?)?;
+    for i in 0..z.len() {
+        let mut e = z.by_index(i)?;
+        let name = e.name().to_string();
+        if e.is_dir() || name.to_ascii_lowercase().ends_with(".jar") {
+            continue;
+        }
+        let (mut data, mut warned) = (Vec::new(), !used.contains(name.as_str()));
+        loop {
+            let n = e.by_ref().take(CHUNK as u64).read_to_end(&mut data)?;
+            let text = String::from_utf8_lossy(&data);
+            if let Some(what) = certain_secret(&text) {
+                bail!("{name} enthält {what}. Das Modpack ist öffentlich, deshalb wurde nichts hochgeladen. Bitte beim Export abwählen.");
+            }
+            if !warned && std::str::from_utf8(&data).is_ok() && looks_secret(&text) {
+                warnings.push(format!("{name} enthält vielleicht ein Passwort oder einen Token"));
+                warned = true;
+            }
+            if n < CHUNK {
+                break;
+            }
+            // Überlappen, falls etwas genau auf der Grenze liegt
+            data.drain(..data.len() - 1024);
+        }
+    }
+    Ok(())
+}
+
+/// Wie `plan`, aber für eine .mrpack-Datei: Sie wird so geprüft, wie die Spieler sie lesen, und als Ganzes hochgeladen.
+pub fn plan_pack(d: &PackDraft, target: &Target, key: &SigningKey) -> Result<Plan> {
+    if matches!(d.public, Location::Releases { .. }) {
+        bail!("Bei „release:“ lädst du die .mrpack-Datei selbst als Release auf GitHub hoch. Zum Veröffentlichen von hier trage die Adresse deines Servers oder ein GitHub-Repo ein.");
+    }
+    let mut keys = d.admins.to_vec();
+    keys.push(sign::public(key));
+    let size = fs::metadata(d.file).with_context(|| format!("{} lesen", d.file.display()))?.len();
+    let limit = if matches!(target, Target::Server { .. }) { crate::serve::MAX } else { 4 << 30 };
+    if size > limit {
+        bail!("Die Datei ist zu groß, höchstens {} MB", limit >> 20);
+    }
+    (d.progress)(Step::new("Lade die letzte veröffentlichte Version"));
+    let before = target.read("latest.json")?.map(|raw| sign::open(&raw, &keys)).transpose()?;
+    (d.progress)(Step::new("Lese das Modpack"));
+    let data = fs::read(d.file).with_context(|| format!("{} lesen", d.file.display()))?;
+    let hash = sha256(&data);
+    if before.as_ref().is_some_and(|l| l.format == 2 && l.pack_sha256 == hash) {
+        return Err(Stop::Unchanged.into());
+    }
+    let mut warnings = Vec::new();
+    let old = before.as_ref().map(|l| previous_meta(l, target, d.public, d.modrinth));
+    // Ohne die letzte Version fehlt nur der Vergleich, das hält nichts auf
+    let (old, compare) = match old {
+        None => (Meta::default(), true),
+        Some(Ok(m)) => (m, true),
+        // Der Changelog steht nur dort, ohne ihn wäre er für immer weg
+        Some(Err(e)) if before.as_ref().is_some_and(|l| l.format == 1) => return Err(e.context("Die letzte Version ließ sich nicht lesen")),
+        Some(Err(e)) => {
+            warnings.push(format!("Die Änderungen ließen sich nicht vergleichen: {e:#}"));
+            (Meta { changelog: before.as_ref().map(|l| l.changelog.clone()).unwrap_or_default(), ..Default::default() }, false)
+        }
+    };
+    if d.version.trim().is_empty() || old.changelog.iter().any(|e| e.version == d.version) {
+        bail!("Die Version {:?} gibt es schon oder sie ist leer", d.version);
+    }
+
+    let sequence = next_sequence(before.as_ref(), d.time);
+    let mut latest = Latest {
+        format: 2,
+        sequence,
+        previous: Some(before.as_ref().map_or(0, |l| l.sequence)),
+        version: d.version.into(),
+        path: format!("packs/{sequence}-{}/{}", random_hex(4)?, pack_name(d.file)),
+        pack_sha256: hash.clone(),
+        meta_sha256: String::new(),
+        changelog: vec![],
+    };
+    (d.progress)(Step::new("Prüfe das Modpack"));
+    let release = releases::read(&latest, d.file, d.modrinth)?;
+    secrets(d.file, &release.items, &mut warnings)?;
+    if digest_file("sha256", d.file)? != hash {
+        bail!("Die Datei wird gerade verändert. Bitte noch einmal starten.");
+    }
+    if !d.reports.is_empty() && release.meta.reports != d.reports {
+        warnings.push(format!("Berichte gehen nicht an {}. Das gilt nur, wenn im Modpack in config/psychose-regeln.toml steht: reports = \"{}\"", d.reports, d.reports));
+    }
+    for m in release.meta.mods.iter().filter(|m| m.project.is_none()) {
+        warnings.push(format!("{} ist nicht bei Modrinth veröffentlicht. Nur mitliefern, wenn du der Quelle vertraust", m.name));
+    }
+    let changes = if compare { diff(&old, &release.meta) } else { vec![] };
+    latest.changelog = vec![Entry { version: d.version.into(), time: d.time, notes: d.notes.into(), changes: changes.clone() }];
+    latest.changelog.extend(old.changelog);
+    latest.changelog.truncate(CHANGELOG);
+    while latest.changelog.len() > 1 && sign::seal(&latest, key)?.len() > LATEST_MAX {
+        latest.changelog.pop();
+    }
+    if sign::seal(&latest, key)?.len() > LATEST_MAX {
+        bail!("Der Text zur Version ist zu lang");
+    }
+    let previous = before.map(|l| l.version);
+    Ok(Plan { previous, changes, warnings, files: vec![(latest.path.clone(), data)], latest })
 }
 
 /// Changelog aus dem Vergleich zweier Versionen

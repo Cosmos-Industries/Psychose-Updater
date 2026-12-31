@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use psychose::{appupdate, gameserver, problem, publish, history, launchers::*, location::Location, pack::Side, publish::*, serve::Host, setup::*, sign, step::Step, transfer::What, update::{Report, Updater}, vorgabe};
+use psychose::{appupdate, gameserver, problem, publish, history, launchers::*, location::Location, pack::Side, publish::*, releases, serve::Host, setup::*, sign, step::Step, transfer::What, update::{Report, Updater}, vorgabe};
 use std::{collections::BTreeMap, io::{IsTerminal, Write}, path::{Path, PathBuf}, sync::Mutex, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 /// Psychose Updater
@@ -122,10 +122,14 @@ enum Cmd {
         file: PathBuf,
     },
     /// Admin: Instanz vergleichen und veröffentlichen
+    #[command(group(clap::ArgGroup::new("eingabe").required(true).args(["source", "mrpack"])))]
     Publish {
         /// Spielordner mit dem fertigen Modpack
         #[arg(long)]
-        source: PathBuf,
+        source: Option<PathBuf>,
+        /// Statt des Spielordners eine fertige .mrpack-Datei aus Prism oder Modrinth
+        #[arg(long)]
+        mrpack: Option<PathBuf>,
         /// Speicherort, von dem die Spieler laden
         #[arg(long)]
         to: Location,
@@ -136,8 +140,9 @@ enum Cmd {
         rules: PathBuf,
         #[arg(long, default_value = "admin.key.json")]
         key: PathBuf,
-        #[arg(long)]
-        version: String,
+        /// Bei --mrpack sonst die Version aus der Datei
+        #[arg(long, required_unless_present = "mrpack")]
+        version: Option<String>,
         /// Text für den Changelog
         #[arg(long, default_value = "")]
         notes: String,
@@ -147,6 +152,20 @@ enum Cmd {
         /// Ohne Rückfrage veröffentlichen
         #[arg(long)]
         yes: bool,
+    },
+    /// Admin: neueste App und Server-Programm aus GitHub auf den eigenen Speicherort kopieren
+    Mirror {
+        /// Speicherort, von dem die Spieler laden
+        #[arg(long)]
+        to: Location,
+        /// Statt hochzuladen in diesen Ordner schreiben
+        #[arg(long)]
+        folder: Option<PathBuf>,
+        /// Nur nötig, wenn dort mehrere Admins eingetragen sind
+        #[arg(long, default_value = "pack-regeln.toml")]
+        rules: PathBuf,
+        #[arg(long, default_value = "admin.key.json")]
+        key: PathBuf,
     },
     /// Eigener Webserver für das Pack
     Serve {
@@ -160,16 +179,28 @@ enum Cmd {
 }
 
 impl Source {
-    fn open(self) -> Result<(Location, Vec<String>)> {
+    fn quelle(&self) -> Result<Quelle> {
         if !self.einladung.trim().is_empty() {
-            let q = vorgabe::open(&vorgabe::text(), &self.einladung)?;
-            return Ok((q.from.parse()?, q.keys));
+            return vorgabe::open(&vorgabe::text(), &self.einladung);
         }
-        let keys: Vec<String> = self.keys.into_iter().filter(|k| !k.trim().is_empty()).collect();
+        let keys: Vec<String> = self.keys.iter().filter(|k| !k.trim().is_empty()).cloned().collect();
         if self.from.is_empty() || keys.is_empty() {
             bail!("Die Einladung fehlt (--einladung)");
         }
-        Ok((self.from.parse()?, keys))
+        Ok(Quelle { from: self.from.clone(), keys, paused: false })
+    }
+
+    fn open(&self) -> Result<(Location, Vec<String>)> {
+        let q = self.quelle()?;
+        Ok((q.from.parse()?, q.keys))
+    }
+
+    /// Ohne Angaben gilt, was im Spielordner eingetragen ist.
+    fn of(&self, dir: &Path) -> Result<(Location, Vec<String>)> {
+        match Quelle::read(dir) {
+            Ok(q) if self.from.is_empty() && self.einladung.trim().is_empty() => Ok((q.from.parse()?, q.keys)),
+            _ => self.open(),
+        }
     }
 }
 
@@ -207,13 +238,13 @@ fn show(s: Step) {
 }
 
 /// Erneuert auf dem Server zuerst dieses Programm und macht dann mit der neuen Version weiter. Klappt das nicht, läuft die alte.
-fn renew() -> Result<()> {
+fn renew(own: Option<(Location, Vec<String>)>) -> Result<()> {
     const DONE: &str = "PSYCHOSE_ERNEUERT";
     if std::env::var_os(DONE).is_some() {
         return Ok(());
     }
     let exe = std::env::current_exe()?;
-    match appupdate::server(&appupdate::project(), &exe, env!("CARGO_PKG_VERSION")) {
+    match appupdate::server(&appupdate::project(), &exe, env!("CARGO_PKG_VERSION"), own.as_ref().map(|o| (&o.0, &o.1[..]))) {
         Ok(None) => return Ok(()),
         Ok(Some(v)) => println!("Programm auf Version {v} aktualisiert"),
         Err(e) => {
@@ -309,9 +340,8 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Cmd::Setup { source, launcher, dir, data, wait, with } => {
-            let from = source.from.clone();
-            let (_, keys) = source.open()?;
-            let s = Setup { dirs, quelle: Quelle { from, keys, paused: false }, choices: with.into_iter().map(|m| (m, true)).collect(), progress: &show, neoforge: NEOFORGE, exe: install_self(dirs)? };
+            let quelle = source.quelle()?;
+            let s = Setup { dirs, quelle: Quelle { paused: false, ..quelle }, choices: with.into_iter().map(|m| (m, true)).collect(), progress: &show, neoforge: NEOFORGE, exe: install_self(dirs)? };
             let out = match dir {
                 Some(d) => s.adopt(launcher.unwrap_or(Kind::Andere), &d)?,
                 None => s.run(&choose(dirs, launcher, data)?, Duration::from_secs(wait * 60))?,
@@ -418,7 +448,8 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Update { source, dir, side, with, without, repair, no_self_update } => {
             if side == Side::Server && !no_self_update {
-                renew()?;
+                // Fehlt die Quelle noch, kommt das Programm trotzdem aus GitHub, die Meldung folgt danach
+                renew(dir.as_deref().map_or_else(|| source.open(), |d| source.of(d)).ok())?;
             }
             let choices: BTreeMap<String, bool> = with.into_iter().map(|m| (m, true)).chain(without.into_iter().map(|m| (m, false))).collect();
             let Some(dir) = dir else {
@@ -445,10 +476,7 @@ fn run(cli: Cli) -> Result<()> {
                 }
                 return Ok(());
             };
-            let (from, keys) = match Quelle::read(&dir) {
-                Ok(q) if source.from.is_empty() && source.einladung.trim().is_empty() => (q.from.parse()?, q.keys),
-                _ => source.open()?,
-            };
+            let (from, keys) = source.of(&dir)?;
             let u = Updater { dir, cache: dirs.cache(), side, keys };
             report(&u.update(&from, &choices, repair, &show)?);
             if let Side::Server = side
@@ -492,14 +520,30 @@ fn run(cli: Cli) -> Result<()> {
             println!("Öffentlicher Schlüssel für die Spieler-App:\n{}", sign::generate(&file, &c)?);
             println!("{} bleibt geheim. Lege eine Sicherung an.", file.display());
         }
-        Cmd::Publish { source, to, folder, rules, key, version, notes, dry_run, yes } => {
-            let raw = std::fs::read_to_string(&rules).with_context(|| format!("{} lesen", rules.display()))?;
-            let rules: Rules = toml::from_str(&raw).with_context(|| format!("{} ist ungültig", rules.display()))?;
+        Cmd::Publish { source, mrpack, to, folder, rules, key, version, notes, dry_run, yes } => {
+            // Für eine .mrpack-Datei sind die Regeln nur wegen weiterer Admins interessant
+            let rules: Option<Rules> = if mrpack.is_none() || rules.exists() {
+                let raw = std::fs::read_to_string(&rules).with_context(|| format!("{} lesen", rules.display()))?;
+                Some(toml::from_str(&raw).with_context(|| format!("{} ist ungültig", rules.display()))?)
+            } else {
+                None
+            };
             let key = sign::unlock(&key, &code("Admin-Code: ")?)?;
             let mut target = Target::new(&to, folder, std::env::var("PSYCHOSE_TOKEN").ok())?;
             target.connect()?;
             let time = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-            let p = plan(&Draft { source: &source, rules: &rules, public: &to, version: &version, notes: &notes, modrinth: MODRINTH, time, progress: &show }, &target, &key)?;
+            let p = if let Some(file) = &mrpack {
+                let version = match version {
+                    Some(v) => v,
+                    None => releases::version_id(file)?,
+                };
+                let rules = rules.unwrap_or_default();
+                plan_pack(&PackDraft { file, admins: &rules.admins, reports: &rules.reports, public: &to, version: version.trim(), notes: &notes, modrinth: MODRINTH, time, progress: &show }, &target, &key)?
+            } else {
+                let (source, rules, version) = (source.context("--source fehlt")?, rules.context("Regeln fehlen")?, version.context("--version fehlt")?);
+                plan(&Draft { source: &source, rules: &rules, public: &to, version: &version, notes: &notes, modrinth: MODRINTH, time, progress: &show }, &target, &key)?
+            };
+            let version = p.latest.version.clone();
             p.changes.iter().for_each(|c| println!("{c}"));
             p.warnings.iter().for_each(|w| println!("Achtung: {w}"));
             let mb = p.files.iter().map(|f| f.1.len()).sum::<usize>() as f64 / 1048576.0;
@@ -518,6 +562,25 @@ fn run(cli: Cli) -> Result<()> {
             }
             target.upload(&p.files, ("latest.json", &sign::seal(&p.latest, &key)?), &format!("Version {version}"), &show)?;
             println!("Version {version} ist veröffentlicht");
+        }
+        Cmd::Mirror { to, folder, rules, key } => {
+            // Vielleicht hat ein anderer Admin die Version unterschrieben, die schon dort liegt
+            let admins = match std::fs::read_to_string(&rules) {
+                Ok(raw) => toml::from_str::<Rules>(&raw).with_context(|| format!("{} ist ungültig", rules.display()))?.admins,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+                Err(e) => return Err(e).with_context(|| format!("{} lesen", rules.display())),
+            };
+            let key = sign::unlock(&key, &code("Admin-Code: ")?)?;
+            let mut target = Target::new(&to, folder, std::env::var("PSYCHOSE_TOKEN").ok())?;
+            target.connect()?;
+            let time = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+            let (app, server) = appupdate::mirror(&appupdate::project(), &target, &admins, &key, time, &show)?;
+            for (name, v) in [("App", app), ("Server-Programm", server)] {
+                match v {
+                    Some(v) => println!("{name} {v} kopiert"),
+                    None => println!("{name}: nichts Neueres zum Kopieren"),
+                }
+            }
         }
         Cmd::Serve { dir, listen, keys } => {
             let h = Host::bind(&listen, dir, std::env::var("PSYCHOSE_TOKEN").context("PSYCHOSE_TOKEN fehlt")?, keys)?;

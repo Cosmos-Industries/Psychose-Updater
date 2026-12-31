@@ -64,11 +64,11 @@ pub fn latest(list: &str) -> Result<Latest> {
     // Tauscht der Admin die Datei im selben Release aus, ist das auch eine neue Version
     let sequence = a.updated_at.as_deref().and_then(seconds).unwrap_or(0).max(time);
     let hash = a.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")).unwrap_or_default().to_ascii_lowercase();
-    Ok(Latest { format: 1, sequence, version: pruefen::plain(&r.tag_name, 60, false), path: a.browser_download_url, pack_sha256: hash, meta_sha256: String::new(), changelog })
+    Ok(Latest { format: 1, sequence, previous: None, version: pruefen::plain(&r.tag_name, 60, false), path: a.browser_download_url, pack_sha256: hash, meta_sha256: String::new(), changelog })
 }
 
 /// Lädt die .mrpack-Datei, falls sie noch nicht da ist. Ältere werden entfernt.
-fn fetch(l: &Latest, dir: &Path) -> Result<PathBuf> {
+pub(crate) fn fetch(l: &Latest, dir: &Path) -> Result<PathBuf> {
     let name = if l.pack_sha256.is_empty() { sha256(format!("{} {}", l.path, l.sequence).as_bytes()) } else { l.pack_sha256.clone() };
     if !name.chars().all(|c| c.is_ascii_hexdigit()) {
         bail!("Ungültige Prüfsumme im Release");
@@ -152,10 +152,16 @@ fn text(z: &mut zip::ZipArchive<fs::File>, name: &str) -> Result<Option<Vec<u8>>
     }
 }
 
-pub fn load(l: &Latest, modrinth: &str, cache: &Path) -> Result<Release> {
-    let dir = cache.join("releases");
-    let file = fetch(l, &dir)?;
-    let mut z = zip::ZipArchive::new(fs::File::open(&file)?).context("Die .mrpack-Datei ist beschädigt")?;
+/// Versionsnummer, die beim Export eingetragen wurde
+pub fn version_id(file: &Path) -> Result<String> {
+    let mut z = zip::ZipArchive::new(fs::File::open(file).with_context(|| format!("{} lesen", file.display()))?).context("Die .mrpack-Datei ist beschädigt")?;
+    let index: Value = serde_json::from_slice(&text(&mut z, "modrinth.index.json")?.context("Das ist kein Modpack im Modrinth-Format")?).context("modrinth.index.json ist beschädigt")?;
+    Ok(pruefen::plain(index["versionId"].as_str().unwrap_or_default().trim(), 60, false))
+}
+
+/// Liest eine .mrpack-Datei, die schon auf der Platte liegt. Der Changelog bleibt leer.
+pub(crate) fn read(l: &Latest, file: &Path, modrinth: &str) -> Result<Release> {
+    let mut z = zip::ZipArchive::new(fs::File::open(file)?).context("Die .mrpack-Datei ist beschädigt")?;
     let index: MrIndex = serde_json::from_slice(&text(&mut z, "modrinth.index.json")?.context("Das ist kein Modpack im Modrinth-Format")?).context("modrinth.index.json ist beschädigt")?;
     let rules: Rules = match text(&mut z, &format!("overrides/{RULES}"))? {
         Some(b) => toml::from_str(std::str::from_utf8(&b)?).with_context(|| format!("{RULES} im Modpack ist ungültig"))?,
@@ -196,7 +202,7 @@ pub fn load(l: &Latest, modrinth: &str, cache: &Path) -> Result<Release> {
         }
         let jar = path.starts_with("mods/");
         let hash = digest(if jar { "sha512" } else { "sha256" }, (&mut e).take(MAX_SIZE)).with_context(|| format!("{path} lesen"))?;
-        let source = Fetch::Zip { file: file.clone(), name: e.name().to_string() };
+        let source = Fetch::Zip { file: file.to_path_buf(), name: e.name().to_string() };
         let side = if side == Side::Both && ["resourcepacks/", "shaderpacks/"].iter().any(|p| path.starts_with(p)) { Side::Client } else { side };
         if jar { found.push(Found { path, hash, side, optional: false, source }) } else { configs.push((path, hash, side, source)) }
     }
@@ -283,6 +289,13 @@ pub fn load(l: &Latest, modrinth: &str, cache: &Path) -> Result<Release> {
         eprintln!("Server im Modpack: {e:#}");
         meta.game = GameServer::default();
     }
+    Ok(Release { latest: l.clone(), versions, meta, items })
+}
+
+pub fn load(l: &Latest, modrinth: &str, cache: &Path) -> Result<Release> {
+    let dir = cache.join("releases");
+    let file = fetch(l, &dir)?;
+    let Release { latest, versions, mut meta, items } = read(l, &file, modrinth)?;
 
     // Was sich geändert hat, ergibt sich aus der letzten Version, die dieser Computer kannte
     let own = dir.join(format!("{}.json", l.sequence));
@@ -291,11 +304,15 @@ pub fn load(l: &Latest, modrinth: &str, cache: &Path) -> Result<Release> {
     old.sort_by_key(|o| o.0);
     meta.changelog = l.changelog.clone();
     for e in &mut meta.changelog {
-        if let Some(o) = old.iter().flat_map(|o| &o.1.changelog).find(|o| o.version == e.version && !o.changes.is_empty()) {
+        // Vom Admin mitgelieferte Änderungen gehen vor
+        if e.changes.is_empty()
+            && let Some(o) = old.iter().flat_map(|o| &o.1.changelog).find(|o| o.version == e.version && !o.changes.is_empty())
+        {
             e.changes = o.changes.clone();
         }
     }
-    if let Some(before) = meta.changelog.get(1).map(|e| e.version.clone())
+    if meta.changelog.first().is_some_and(|e| e.changes.is_empty())
+        && let Some(before) = meta.changelog.get(1).map(|e| e.version.clone())
         && let Some(o) = old.iter().rev().find(|o| o.0 != l.sequence && o.1.changelog.first().is_some_and(|e| e.version == before))
     {
         meta.changelog[0].changes = diff(&o.1, &meta);
@@ -304,7 +321,7 @@ pub fn load(l: &Latest, modrinth: &str, cache: &Path) -> Result<Release> {
     for (n, _) in old.iter().rev().skip(3) {
         let _ = fs::remove_file(dir.join(format!("{n}.json")));
     }
-    Ok(Release { latest: l.clone(), versions, meta, items })
+    Ok(Release { latest, versions, meta, items })
 }
 
 #[cfg(test)]

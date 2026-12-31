@@ -1,11 +1,14 @@
 //! Neue Versionen des Updaters. App und Server-Programm holen sie aus den Releases dieses Projekts auf GitHub.
-//! Zusätzlich kann der Admin die App neben dem Modpack verteilen, dann mit seinem Schlüssel unterschrieben.
-use crate::{http, launchers::Dirs, location::Location, releases, sign, step::{Progress, Step}, util::*};
+//! Zusätzlich kann der Admin beide neben dem Modpack verteilen, dann mit seinem Schlüssel unterschrieben. Die neuere Version gewinnt.
+use crate::{http, launchers::Dirs, location::Location, publish::Target, releases, sign, step::{Progress, Step}, util::*};
 use anyhow::{Context, Result, bail};
+use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, io::Write, path::{Path, PathBuf}};
 
 pub const INDEX: &str = "app.json";
+/// Wie `app.json`, nur für das Programm auf dem Minecraft-Server
+pub const SERVER_INDEX: &str = "server-app.json";
 const MAX: u64 = 400 << 20;
 const PROJECT: &str = "https://api.github.com/repos/Cosmos-Industries/Psychose-Updater/releases?per_page=30";
 
@@ -20,7 +23,7 @@ pub struct AppRelease {
     /// Version der App. Der Name des Feldes unterscheidet die Datei von `latest.json`.
     pub app: String,
     pub time: u64,
-    /// "windows", "linux" und "deb"
+    /// "windows", "linux" und "deb", beim Server-Programm "server-linux" und "server-windows"
     pub files: BTreeMap<String, AppFile>,
 }
 
@@ -42,14 +45,19 @@ pub fn newer(a: &str, than: &str) -> bool {
 }
 
 pub fn open(raw: &[u8], keys: &[String]) -> Result<AppRelease> {
-    let r: AppRelease = serde_json::from_str(&sign::verify(raw, keys)?).context("app.json ist ungültig")?;
+    open_index(INDEX, raw, keys)
+}
+
+/// Prüft `app.json` oder `server-app.json`. Beide sind unterschrieben, deshalb darf keine als die andere durchgehen.
+pub fn open_index(index: &str, raw: &[u8], keys: &[String]) -> Result<AppRelease> {
+    let r: AppRelease = serde_json::from_str(&sign::verify(raw, keys)?).with_context(|| format!("{index} ist ungültig"))?;
     if r.format != 1 || parts(&r.app).is_none() {
-        bail!("app.json hat ein unbekanntes Format");
+        bail!("{index} hat ein unbekanntes Format");
     }
-    for f in r.files.values() {
+    for (os, f) in &r.files {
         safe_rel(&f.path)?;
-        if !f.path.starts_with("app/") || f.size > MAX {
-            bail!("app.json enthält eine unerlaubte Datei");
+        if !f.path.starts_with("app/") || f.size > MAX || os.starts_with("server-") != (index == SERVER_INDEX) {
+            bail!("{index} enthält eine unerlaubte Datei");
         }
     }
     Ok(r)
@@ -57,7 +65,11 @@ pub fn open(raw: &[u8], keys: &[String]) -> Result<AppRelease> {
 
 /// Veröffentlichte Version der App, falls es eine gibt
 pub fn latest(from: &Location, keys: &[String]) -> Result<Option<AppRelease>> {
-    http::get_opt(&from.url(INDEX), &[], 1 << 20)?.map(|raw| open(&raw, keys)).transpose()
+    latest_index(INDEX, from, keys)
+}
+
+pub fn latest_index(index: &str, from: &Location, keys: &[String]) -> Result<Option<AppRelease>> {
+    http::get_opt(&from.url(index), &[], 1 << 20)?.map(|raw| open_index(index, &raw, keys)).transpose()
 }
 
 /// Neueste Version aus den Releases des Projekts. `None`: Es gibt keine, oder das Projekt ist nicht öffentlich.
@@ -82,15 +94,32 @@ fn released(list: &str, tag: &str, kind: impl Fn(&str) -> Option<&'static str>) 
     Ok(best)
 }
 
-/// Neueste Version der App, egal auf welchem Weg sie verteilt wurde
-pub fn newest(list: &str, from: &Location, keys: &[String]) -> Result<Option<AppRelease>> {
-    let kind = |n: &str| if n.ends_with(".deb") { Some("deb") } else { package(n).map(|p| p.0) };
-    match (released(list, "client-v", kind), latest(from, keys)) {
-        (Ok(Some(a)), Ok(Some(b))) => Ok(Some(if newer(&b.app, &a.app) { b } else { a })),
+fn app_kind(n: &str) -> Option<&'static str> {
+    if n.ends_with(".deb") { Some("deb") } else { package(n).map(|p| p.0) }
+}
+
+fn server_kind(n: &str) -> Option<&'static str> {
+    match n {
+        "psychose-server-linux-x64" => Some("server-linux"),
+        "psychose-server-windows-x64.exe" => Some("server-windows"),
+        _ => None,
+    }
+}
+
+/// Es zählen nur Versionen mit der gebrauchten Datei. Gleich neu: der eigene Server. Ist einer nicht erreichbar, reicht der andere.
+fn pick(a: Result<Option<AppRelease>>, b: Result<Option<AppRelease>>, key: &str) -> Result<Option<AppRelease>> {
+    let has = |r: Result<Option<AppRelease>>| r.map(|r| r.filter(|r| r.files.contains_key(key)));
+    match (has(a), has(b)) {
+        (Ok(Some(a)), Ok(Some(b))) => Ok(Some(if newer(&a.app, &b.app) { a } else { b })),
         (Ok(Some(a)), _) => Ok(Some(a)),
         (Err(e), Ok(None)) => Err(e),
         (_, b) => b,
     }
+}
+
+/// Neueste Version der App für dieses System ("windows", "linux" oder "deb"), egal auf welchem Weg sie verteilt wurde
+pub fn newest(list: &str, from: &Location, keys: &[String], system: &str) -> Result<Option<AppRelease>> {
+    pick(released(list, "client-v", app_kind), latest(from, keys), system)
 }
 
 pub fn address(from: &Location, f: &AppFile) -> String {
@@ -99,21 +128,21 @@ pub fn address(from: &Location, f: &AppFile) -> String {
 }
 
 /// Erneuert das Programm auf dem Server. Liefert die neue Version, danach muss es neu gestartet werden.
-pub fn server(list: &str, exe: &Path, have: &str) -> Result<Option<String>> {
+/// `own` ist der Speicherort des Modpacks, falls er bekannt ist.
+pub fn server(list: &str, exe: &Path, have: &str, own: Option<(&Location, &[String])>) -> Result<Option<String>> {
     let old = exe.with_extension("alt");
     let _ = fs::remove_file(&old);
-    let kind = |n: &str| match n {
-        "psychose-server-linux-x64" => Some("linux"),
-        "psychose-server-windows-x64.exe" => Some("windows"),
-        _ => None,
-    };
-    let os = if cfg!(windows) { "windows" } else { "linux" };
-    let Some(r) = released(list, "server-v", kind)?.filter(|r| newer(&r.app, have)) else { return Ok(None) };
+    let os = if cfg!(windows) { "server-windows" } else { "server-linux" };
+    let github = released(list, "server-v", server_kind);
+    let there = own.map_or(Ok(None), |(from, keys)| latest_index(SERVER_INDEX, from, keys));
+    let Some(r) = pick(github, there, os)?.filter(|r| newer(&r.app, have)) else { return Ok(None) };
     let Some(f) = r.files.get(os) else { return Ok(None) };
+    // Nur Dateien vom eigenen Server haben keine ganze Adresse
+    let url = own.map_or_else(|| f.path.clone(), |(from, _)| address(from, f));
     let tmp = exe.with_file_name(format!("psychose-{}.tmp{}", random_hex(4)?, std::env::consts::EXE_SUFFIX));
     let run = || -> Result<()> {
         let mut w = fs::File::create(&tmp).context("Neben dem Programm darf nicht geschrieben werden")?;
-        std::io::copy(&mut std::io::Read::take(http::open(&f.path)?, f.size + 1), &mut w)?;
+        std::io::copy(&mut std::io::Read::take(http::open(&url)?, f.size + 1), &mut w)?;
         w.sync_all()?;
         drop(w);
         if !check(&tmp, f) {
@@ -159,17 +188,22 @@ pub fn prepare(list: &[PathBuf], before: Option<&AppRelease>, time: u64) -> Resu
     let id = random_hex(4)?;
     for p in list {
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        let (os, v) = package(name).with_context(|| format!("„{name}“ ist kein Paket der App. Gebraucht werden die Dateien -setup.exe und .AppImage vom Build."))?;
+        let (os, v) = name.strip_suffix(".deb").and_then(|r| r.split(['_', '-', ' ']).find(|p| parts(p).is_some())).map(|v| ("deb", v)).or_else(|| package(name))
+            .with_context(|| format!("„{name}“ ist kein Paket der App. Gebraucht werden die Dateien -setup.exe, .AppImage und .deb vom Build."))?;
         if !r.app.is_empty() && r.app != v {
             bail!("Die Dateien gehören zu verschiedenen Versionen ({} und {v})", r.app);
         }
         r.app = v.into();
         let data = fs::read(p).with_context(|| format!("{name} lesen"))?;
-        let magic: &[u8] = if os == "windows" { b"MZ" } else { b"\x7fELF" };
+        let magic: &[u8] = match os {
+            "windows" => b"MZ",
+            "deb" => b"!<arch>",
+            _ => b"\x7fELF",
+        };
         if !data.starts_with(magic) {
             bail!("„{name}“ ist beschädigt oder keine Programmdatei");
         }
-        let path = format!("app/{v}-{id}/{}", if os == "windows" { format!("Psychose-Updater-{v}-setup.exe") } else { format!("Psychose-Updater-{v}.AppImage") });
+        let path = format!("app/{v}-{id}/{}", file_name(os, v));
         if r.files.insert(os.into(), AppFile { path: path.clone(), sha256: sha256(&data), size: data.len() as u64 }).is_some() {
             bail!("Bitte je System nur eine Datei auswählen");
         }
@@ -184,6 +218,50 @@ pub fn prepare(list: &[PathBuf], before: Option<&AppRelease>, time: u64) -> Resu
         bail!("Version {} ist nicht neuer als die veröffentlichte {}", r.app, b.app);
     }
     Ok((r, out))
+}
+
+/// Name der Datei auf dem eigenen Server
+fn file_name(system: &str, v: &str) -> String {
+    match system {
+        "windows" => format!("Psychose-Updater-{v}-setup.exe"),
+        "deb" => format!("Psychose-Updater-{v}.deb"),
+        "server-linux" => "psychose-server-linux-x64".into(),
+        "server-windows" => "psychose-server-windows-x64.exe".into(),
+        _ => format!("Psychose-Updater-{v}.AppImage"),
+    }
+}
+
+/// Kopiert die neueste App und das neueste Server-Programm aus den Releases auf den eigenen Speicherort, jeweils nur wenn neuer.
+/// Liefert die kopierten Versionen (App, Server-Programm).
+pub fn mirror(list: &str, target: &Target, keys: &[String], key: &SigningKey, time: u64, progress: Progress) -> Result<(Option<String>, Option<String>)> {
+    let mut keys = keys.to_vec();
+    keys.push(sign::public(key));
+    let one = |index: &str, tag: &str, kind: fn(&str) -> Option<&'static str>, all: &[&str]| -> Result<Option<String>> {
+        let Some(mut r) = released(list, tag, kind)? else { return Ok(None) };
+        let before = target.read(index)?.map(|raw| open_index(index, &raw, &keys)).transpose()?;
+        if before.is_some_and(|b| !newer(&r.app, &b.app)) {
+            return Ok(None);
+        }
+        // Dieselbe Nummer lässt sich später nicht ergänzen, deshalb nur vollständig
+        if let Some(s) = all.iter().find(|s| !r.files.contains_key(**s)) {
+            bail!("Version {} ist auf GitHub noch nicht vollständig, es fehlt {}. Bitte später noch einmal.", r.app, file_name(s, &r.app));
+        }
+        let (id, mut files) = (random_hex(4)?, Vec::new());
+        for (system, f) in &mut r.files {
+            let name = file_name(system, &r.app);
+            progress(Step::new(format!("Lade {name}")));
+            let data = http::get(&f.path, f.size + 1)?;
+            if data.len() as u64 != f.size || sha256(&data) != f.sha256 {
+                bail!("{name} kam beschädigt an");
+            }
+            f.path = format!("app/{}-{id}/{name}", r.app);
+            files.push((f.path.clone(), data));
+        }
+        r.time = time;
+        target.upload(&files, (index, &sign::seal(&r, key)?), &format!("Updater {}", r.app), progress)?;
+        Ok(Some(r.app))
+    };
+    Ok((one(INDEX, "client-v", app_kind, &["windows", "linux", "deb"])?, one(SERVER_INDEX, "server-v", server_kind, &["server-linux", "server-windows"])?))
 }
 
 /// Lädt das Paket und prüft es. Ist es schon da, passiert nichts.

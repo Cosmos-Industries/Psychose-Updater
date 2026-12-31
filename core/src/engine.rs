@@ -605,7 +605,7 @@ impl Engine {
             bail!("Die Nachricht ist zu groß");
         }
         let base = self.pack().map(|p| p.reports).filter(|r| !r.is_empty()).or_else(|| match self.quelle()?.from.parse() {
-            Ok(Location::Web { base }) => Some(base),
+            Ok(Location::Web { base, .. }) => Some(base),
             _ => None,
         });
         let mut sent = base.map(|b| report::send(&b, text));
@@ -642,9 +642,9 @@ impl Engine {
         let Some(q) = self.quelle().filter(|_| self.live().offline.is_none()) else { return };
         let find = || -> Result<Option<AppReady>> {
             let from: Location = q.from.parse()?;
-            let Some(r) = appupdate::newest(&self.project, &from, &q.keys)?.filter(|r| appupdate::newer(&r.app, &self.version)) else { return Ok(None) };
-            let os = if cfg!(windows) { "windows" } else { "linux" };
-            let Some(f) = r.files.get(self.package.as_deref().unwrap_or(os)) else { return Ok(None) };
+            let system = self.package.as_deref().unwrap_or(if cfg!(windows) { "windows" } else { "linux" });
+            let Some(r) = appupdate::newest(&self.project, &from, &q.keys, system)?.filter(|r| appupdate::newer(&r.app, &self.version)) else { return Ok(None) };
+            let Some(f) = r.files.get(system) else { return Ok(None) };
             let failed = fs::read_to_string(self.tried()).is_ok_and(|t| t == r.app);
             let ready = AppReady { version: r.app, file: None, url: appupdate::address(&from, f), ask: self.package.as_deref() == Some("deb"), failed, expect: f.clone() };
             if self.package.is_none() {

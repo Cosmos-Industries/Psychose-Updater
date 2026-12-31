@@ -164,6 +164,8 @@ impl World {
         let key = SigningKey::from_bytes(&[7; 32]);
         let git = Arc::new(Mutex::new(Git { public: true, ..Default::default() }));
         let (mut folder, dir) = (None, tmp.path().join("server ü"));
+        let jars = Jars::default();
+        let fake = modrinth(jars.clone());
         let at = if kind == "github" {
             let b = github(git.clone());
             Location::Github { owner: "o".into(), repo: "pack".into(), branch: "main".into(), raw: format!("{b}/raw"), api: format!("{b}/api") }
@@ -172,10 +174,9 @@ impl World {
             let base = format!("http://{}", h.addr().unwrap());
             std::thread::spawn(move || h.run());
             folder = (kind == "ordner").then_some(dir);
-            Location::Web { base }
+            Location::Web { base, modrinth: fake.clone() }
         };
-        let jars = Jars::default();
-        let w = World { modrinth: modrinth(jars.clone()), tmp, jars, at, folder, key, git, game: Default::default() };
+        let w = World { modrinth: fake, tmp, jars, at, folder, key, git, game: Default::default() };
         for (f, p, c) in [("sodium-1.jar", "Sodium", "sodium 1"), ("create-1.jar", "Create", "create 1"), ("map-1.jar", "Map", "map 1")] {
             w.jar(f, p, c);
         }
@@ -216,7 +217,7 @@ impl World {
         Dirs { data: h.join("daten"), app: h.join("app"), documents: h.join("Documents"), home: h }
     }
     fn quelle(&self) -> Quelle {
-        let Location::Web { base } = &self.at else { panic!() };
+        let Location::Web { base, .. } = &self.at else { panic!() };
         Quelle { from: base.clone(), keys: vec![sign::public(&self.key)], paused: false }
     }
     fn setup<'a>(&self, dirs: &'a Dirs, progress: &'a (dyn Fn(Step) + Sync), neoforge: &'a str) -> Setup<'a> {
@@ -484,7 +485,7 @@ fn absturz_wird_aufgeraeumt() {
         if schritt > 2 { put(&w.dir("config/pflicht.toml"), "p = 2") }
         if schritt > 3 { put(&w.dir("mods/create-2.jar"), "create 2") }
         // Speicherort weg: es wird nur aufgeräumt
-        let weg = Location::Web { base: w.at.url("versions/fehlt") };
+        let weg = Location::Web { base: w.at.url("versions/fehlt"), modrinth: w.modrinth.clone() };
         assert!(w.updater().update(&weg, &BTreeMap::new(), false, &|_| {}).is_err());
         assert_eq!(text(&w.dir("mods/create-1.jar")), "create 1", "Schritt {schritt}");
         assert_eq!(text(&w.dir("config/pflicht.toml")), "p = 1", "Schritt {schritt}");
@@ -512,7 +513,7 @@ fn boese_packs() {
         let (index, ih) = to_toml(&Index { hash_format: "sha256".into(), files: vec![IndexFile { file: path.into(), hash: hash.clone(), hash_format: None, metafile: false, preserve: false }] }).unwrap();
         let (pack, ph) = to_toml(&Pack { name: "x".into(), author: "".into(), version: "1".into(), pack_format: DEFAULT_FORMAT.into(), index: IndexRef { file: "index.toml".into(), hash_format: "sha256".into(), hash: ih }, versions: BTreeMap::new() }).unwrap();
         let meta = serde_json::to_vec(&Meta::default()).unwrap();
-        let l = Latest { format: 1, sequence: 1, version: "1".into(), path: "versions/1".into(), pack_sha256: ph, meta_sha256: sha256(&meta), changelog: vec![] };
+        let l = Latest { format: 1, sequence: 1, previous: None, version: "1".into(), path: "versions/1".into(), pack_sha256: ph, meta_sha256: sha256(&meta), changelog: vec![] };
         let r = Release::load(&l, |p, _| Ok(match p.rsplit('/').next().unwrap() { "index.toml" => index.clone(), "pack.toml" => pack.clone(), _ => meta.clone() }));
         assert_eq!(r.is_ok(), ok, "{path}");
     }
@@ -1374,11 +1375,15 @@ fn feedback_grenzen() {
 }
 
 fn mrpack(files: Value, neo: &str, over: &[(&str, &[u8])]) -> Vec<u8> {
+    mrpack_version("x", files, neo, over)
+}
+
+fn mrpack_version(version: &str, files: Value, neo: &str, over: &[(&str, &[u8])]) -> Vec<u8> {
     use std::io::Write;
     let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let o = zip::write::SimpleFileOptions::default();
     z.start_file("modrinth.index.json", o).unwrap();
-    z.write_all(json!({"formatVersion": 1, "game": "minecraft", "versionId": "x", "name": "P", "files": files, "dependencies": {"minecraft": "1.21.1", neo: "21.1.200"}}).to_string().as_bytes()).unwrap();
+    z.write_all(json!({"formatVersion": 1, "game": "minecraft", "versionId": version, "name": "P", "files": files, "dependencies": {"minecraft": "1.21.1", neo: "21.1.200"}}).to_string().as_bytes()).unwrap();
     for (n, b) in over {
         z.start_file(*n, o).unwrap();
         z.write_all(b).unwrap();
@@ -1583,4 +1588,442 @@ fn server_programm_erneuert_sich() {
     assert!(o.contains("startet hier nicht") && o.contains("Einladung fehlt"), "{o}");
     assert_eq!(fs::read(&exe).unwrap(), fs::read(env!("CARGO_BIN_EXE_psychose")).unwrap());
     assert_eq!(fs::read_dir(t.path()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".tmp")).count(), 0);
+}
+
+/// Mod, die der Modrinth-Nachbau kennt, als Eintrag im Modpack
+fn mr_mod(w: &World, file: &str, project: &str, content: &str, server: &str) -> Value {
+    let hash = digest("sha512", content.as_bytes()).unwrap();
+    w.jars.lock().unwrap().insert(hash.clone(), (project.into(), content.into()));
+    json!({"path": format!("mods/{file}"), "hashes": {"sha512": hash}, "env": {"client": "required", "server": server}, "downloads": [format!("{}/cdn/{hash}", w.modrinth)]})
+}
+
+fn pack_file(w: &World, name: &str, version: &str, mods: Vec<Value>, over: &[(&str, &[u8])]) -> PathBuf {
+    let p = w.tmp.path().join(name);
+    fs::write(&p, mrpack_version(version, json!(mods), "neoforge", over)).unwrap();
+    p
+}
+
+fn plan_file(w: &World, t: &Target, file: &Path, version: &str, notes: &str) -> anyhow::Result<Plan> {
+    let d = PackDraft { file, admins: &[], reports: "", public: &w.at, version, notes, modrinth: &w.modrinth, time: psychose::history::now(), progress: &|_| {} };
+    plan_pack(&d, t, &w.key)
+}
+
+fn upload_plan(w: &World, t: &Target, p: &Plan) -> anyhow::Result<()> {
+    t.upload(&p.files, ("latest.json", &sign::seal(&p.latest, &w.key).unwrap()), "Pack", &|_| {})
+}
+
+fn publish_file(w: &World, file: &Path, notes: &str) -> Plan {
+    let t = w.target();
+    let version = psychose::releases::version_id(file).unwrap();
+    let p = plan_file(w, &t, file, &version, notes).unwrap();
+    upload_plan(w, &t, &p).unwrap();
+    p
+}
+
+fn texts(c: &[Change]) -> Vec<String> {
+    c.iter().map(|c| c.to_string()).collect()
+}
+
+/// Webserver, der nur Dateien ausliefert, wie nginx oder ein Webspace
+fn statisch(dir: PathBuf) -> String {
+    http(move |m, url, _, _| {
+        if *m != Method::Get && *m != Method::Head {
+            return (405, b"<html>Method Not Allowed</html>".to_vec());
+        }
+        let path = url.split('?').next().unwrap().trim_start_matches('/');
+        match psychose::location::decode(path).ok().and_then(|p| fs::read(dir.join(p)).ok()) {
+            Some(b) => (200, b),
+            None => (404, b"<html>Not Found</html>".to_vec()),
+        }
+    })
+}
+
+/// Eine .mrpack-Datei auf dem eigenen Server: veröffentlichen, holen, neue Version, Fehlerfälle.
+fn mrpack_ablauf(kind: &str) {
+    let w = World::new(kind);
+    let own = w.mod_jar("eigene.jar", "", "eigene", "1");
+    let sodium = mr_mod(&w, "sodium-1.jar", "Sodium", "sodium 1", "unsupported");
+    let over: &[(&str, &[u8])] = &[("overrides/mods/eigene.jar", &own), ("overrides/config/a.toml", b"a = 1"), ("overrides/config/g.toml", b"token = \"abcdefgh12345\""), ("overrides/options.txt", b"weg")];
+    let v1 = pack_file(&w, "Mein Pack ü.mrpack", "1.0", vec![sodium, mr_mod(&w, "create-1.jar", "Create", "create 1", "required")], over);
+    let p = publish_file(&w, &v1, "Los");
+    assert_eq!((p.latest.format, p.latest.previous, p.latest.version.as_str(), p.previous.as_deref()), (2, Some(0), "1.0", None));
+    assert!(p.latest.sequence >= psychose::history::now() - 60, "Nummer nach der Uhr");
+    assert!(p.latest.path.starts_with("packs/") && p.latest.path.ends_with("/Mein-Pack--.mrpack"), "{}", p.latest.path);
+    assert!(p.warnings.iter().any(|w| w.contains("g.toml")) && p.warnings.iter().any(|w| w.contains("eigene") && w.contains("Modrinth")), "{:?}", p.warnings);
+    assert!(texts(&p.changes).iter().any(|c| c.contains("Create")), "{:?}", p.changes);
+
+    let r = w.update().unwrap();
+    assert_eq!(r.version, "1.0");
+    assert_eq!(text(&w.dir("mods/create-1.jar")), "create 1");
+    assert!(w.dir("mods/sodium-1.jar").is_file() && !w.dir("options.txt").exists());
+    let srv = w.tmp.path().join("mcserver");
+    fs::create_dir(&srv).unwrap();
+    let server = Updater { dir: srv.clone(), side: Side::Server, ..w.updater() };
+    server.update(&w.at, &BTreeMap::new(), false, &|_| {}).unwrap();
+    assert!(srv.join("mods/create-1.jar").is_file() && !srv.join("mods/sodium-1.jar").exists());
+
+    // Unverändert, gleiche Versionsnummer und leere Nummer werden abgelehnt
+    let t = w.target();
+    let e = plan_file(&w, &t, &v1, "1.1", "").err().unwrap();
+    assert!(matches!(e.downcast_ref::<Stop>(), Some(Stop::Unchanged)), "{e:#}");
+    let v2 = pack_file(&w, "v2.mrpack", "1.1", vec![mr_mod(&w, "create-2.jar", "Create", "create 2", "required")], &[("overrides/config/a.toml", b"a = 2")]);
+    for bad in ["1.0", " "] {
+        assert!(plan_file(&w, &t, &v2, bad, "").err().unwrap().to_string().contains("gibt es schon"), "{bad}");
+    }
+
+    let p2 = publish_file(&w, &v2, "Neu");
+    assert_eq!(p2.latest.previous, Some(p.latest.sequence));
+    assert!(p2.latest.sequence > p.latest.sequence);
+    assert!(texts(&p2.changes).contains(&"Aktualisiert Create 1 auf 2".into()), "{:?}", p2.changes);
+    assert_eq!(w.update().unwrap().version, "1.1");
+    assert!(!w.dir("mods/create-1.jar").exists() && text(&w.dir("mods/create-2.jar")) == "create 2");
+    assert_eq!(server.update(&w.at, &BTreeMap::new(), false, &|_| {}).unwrap().version, "1.1");
+    // Die Änderungen kommen vom Admin mit, auch wer die alte Version nie hatte, sieht sie
+    let latest = w.at.latest(&w.updater().keys).unwrap();
+    let log = w.at.release(&latest, &w.tmp.path().join("frisch")).unwrap().meta.changelog;
+    assert_eq!(log.iter().map(|e| (e.version.as_str(), e.notes.as_str())).collect::<Vec<_>>(), [("1.1", "Neu"), ("1.0", "Los")]);
+    assert_eq!(texts(&log[0].changes), texts(&p2.changes));
+
+    // Fremder Schlüssel
+    let fremd = Updater { keys: vec![sign::public(&SigningKey::from_bytes(&[8; 32]))], cache: w.tmp.path().join("fremd"), ..w.updater() };
+    assert!(format!("{:#}", fremd.update(&w.at, &BTreeMap::new(), true, &|_| {}).unwrap_err()).contains("unterschrieben"));
+
+    // Zugangsdaten werden nicht veröffentlicht, auch nicht in Dateien, die kein Spieler bekommt
+    let token = format!("x = \"ghp_{}\"", "a1".repeat(18));
+    for place in ["overrides/config/x.toml", "server-overrides/config/x.toml", "overrides/options.txt"] {
+        let bad = pack_file(&w, "boese.mrpack", "2.0", vec![mr_mod(&w, "create-2.jar", "Create", "create 2", "required")], &[(place, token.as_bytes())]);
+        let e = plan_file(&w, &w.target(), &bad, "2.0", "").err().unwrap().to_string();
+        assert!(e.contains("GitHub-Token"), "{place}: {e}");
+    }
+    // Auch nicht in großen, in binären und in ganz anderen Dateien
+    let gross = format!("{}\n{token}", "zeile\n".repeat(1 << 20));
+    let binaer = [&[0xff, 0xfe, 0][..], token.as_bytes()].concat();
+    for (place, data) in [("overrides/logs/debug.log", gross.as_bytes()), ("overrides/config/x.dat", &binaer), ("notiz.txt", token.as_bytes())] {
+        let bad = pack_file(&w, "boese.mrpack", "2.0", vec![mr_mod(&w, "create-2.jar", "Create", "create 2", "required")], &[(place, data)]);
+        assert!(plan_file(&w, &w.target(), &bad, "2.0", "").err().unwrap().to_string().contains("GitHub-Token"), "{place}");
+    }
+    // Ein Server für Berichte, der nicht im Modpack steht, bekäme nichts
+    let gut = pack_file(&w, "gut.mrpack", "2.0", vec![mr_mod(&w, "create-2.jar", "Create", "create 2", "required")], &[]);
+    let d = PackDraft { file: &gut, admins: &[], reports: "https://berichte.example.de", public: &w.at, version: "2.0", notes: "", modrinth: &w.modrinth, time: 1, progress: &|_| {} };
+    assert!(plan_pack(&d, &w.target(), &w.key).unwrap().warnings.iter().any(|x| x.contains("berichte.example.de")));
+    // Was die Spieler nicht lesen könnten, geht gar nicht erst hoch
+    let bad = pack_file(&w, "boese.mrpack", "2.0", vec![mr_mod(&w, "create-2.jar", "Create", "create 2", "required")], &[("overrides/config/x.exe", b"x")]);
+    assert!(plan_file(&w, &w.target(), &bad, "2.0", "").err().unwrap().to_string().contains("Programm"));
+    assert_eq!(w.at.latest(&w.updater().keys).unwrap().version, "1.1");
+
+    // Bei release: lädt der Admin selbst hoch
+    let release: Location = "release:o/r".parse().unwrap();
+    let d = PackDraft { file: &v2, admins: &[], reports: "", public: &release, version: "3", notes: "", modrinth: &w.modrinth, time: 1, progress: &|_| {} };
+    assert!(plan_pack(&d, &w.target(), &w.key).err().unwrap().to_string().contains("Release auf GitHub"));
+
+    // Veränderte Datei auf dem Server fällt auf
+    let file = w.root().join(&latest.path);
+    let mut b = fs::read(&file).unwrap();
+    b[40] ^= 1;
+    fs::write(&file, b).unwrap();
+    let neu = Updater { dir: w.dir("neu"), cache: w.tmp.path().join("neu-cache"), ..w.updater() };
+    fs::create_dir_all(w.dir("neu")).unwrap();
+    assert!(format!("{:#}", neu.update(&w.at, &BTreeMap::new(), false, &|_| {}).unwrap_err()).contains("Prüfsumme"));
+
+    // Zurück zum Weg über die Instanz: baut auf der .mrpack-Datei auf
+    let p3 = w.publish("3");
+    assert_eq!((p3.latest.format, p3.latest.previous), (1, Some(p2.latest.sequence)));
+    assert_eq!(w.update().unwrap().version, "3");
+}
+
+#[test]
+fn mrpack_auf_eigenem_server() {
+    mrpack_ablauf("server");
+}
+
+#[test]
+fn mrpack_im_ordner() {
+    mrpack_ablauf("ordner");
+}
+
+#[test]
+fn mrpack_zwei_admins() {
+    let w = World::new("server");
+    let file = |n: &str, c: &str| pack_file(&w, n, n, vec![mr_mod(&w, "create-1.jar", "Create", c, "required")], &[]);
+    let (a, b) = (w.target(), w.target());
+    let pa = plan_file(&w, &a, &file("a", "create a"), "a", "").unwrap();
+    let pb = plan_file(&w, &b, &file("b", "create b"), "b", "").unwrap();
+    // latest.json ohne die passende Datei nimmt der Server nicht an
+    assert!(a.upload(&[], ("latest.json", &sign::seal(&pa.latest, &w.key).unwrap()), "a", &|_| {}).unwrap_err().to_string().contains("fehlt"));
+    upload_plan(&w, &a, &pa).unwrap();
+    let e = upload_plan(&w, &b, &pb).unwrap_err();
+    assert!(e.to_string().contains("jemand anderes"), "{e:#}");
+    assert_eq!(w.update().unwrap().version, "a");
+}
+
+#[test]
+fn statischer_webserver_genuegt() {
+    let mut w = World::new("ordner");
+    let base = statisch(w.folder.clone().unwrap());
+    w.at = Location::Web { base: base.clone(), modrinth: w.modrinth.clone() };
+    let v1 = pack_file(&w, "v1.mrpack", "1", vec![mr_mod(&w, "create-1.jar", "Create", "create 1", "required")], &[("overrides/config/a.toml", b"a = 1")]);
+    publish_file(&w, &v1, "");
+    assert_eq!(w.update().unwrap().version, "1");
+    let v2 = pack_file(&w, "v2.mrpack", "2", vec![mr_mod(&w, "create-2.jar", "Create", "create 2", "required")], &[]);
+    let p = publish_file(&w, &v2, "");
+    assert!(texts(&p.changes).contains(&"Aktualisiert Create 1 auf 2".into()), "{:?}", p.changes);
+    assert_eq!(w.update().unwrap().version, "2");
+    // Der Weg über die Instanz genauso
+    w.publish("3");
+    assert_eq!(w.update().unwrap().version, "3");
+    // Berichte nimmt so ein Server nicht an, auch wenn er mit seiner Startseite antwortet
+    assert!(!psychose::report::send(&base, "x").unwrap());
+    let seite = http(|_, _, _, _| (200, b"<!doctype html>".to_vec()));
+    assert!(!psychose::report::send(&seite, "x").unwrap());
+
+    // Die App sagt dem Admin, woran es liegt
+    let d = w.dirs();
+    let (a, _) = app(&w, &d);
+    a.call("admin_create", json!({"code": "lang genug"})).unwrap();
+    let test = |v: Value| {
+        a.call("admin_config", v).unwrap();
+        a.call("admin_test", json!({})).unwrap()
+    };
+    let t = a.call("admin_test", json!({})).unwrap();
+    assert_eq!(t["ok"], false, "{t}");
+    // Fremde Unterschrift, der Admin hat einen anderen Schlüssel
+    let t = test(json!({"to": base}));
+    assert!(t["ok"] == false && t["text"].as_str().unwrap().contains("nicht passt"), "{t}");
+    fs::remove_file(w.root().join("latest.json")).unwrap();
+    let t = test(json!({}));
+    assert!(t["ok"] == true && t["text"].as_str().unwrap().contains("noch nichts"), "{t}");
+    let t = test(json!({"token": TOKEN}));
+    assert!(t["ok"] == false && t["text"].as_str().unwrap().contains("keine Uploads"), "{t}");
+    let t = test(json!({"folder": w.root()}));
+    assert_eq!(t["ok"], true, "{t}");
+    let t = test(json!({"folder": w.tmp.path().join("gibt-es-nicht")}));
+    assert!(t["ok"] == false && t["text"].as_str().unwrap().contains("Ordner"), "{t}");
+    let t = test(json!({"to": seite, "folder": ""}));
+    assert!(t["ok"] == false && t["text"].as_str().unwrap().contains("Webseite"), "{t}");
+    let t = test(json!({"to": "http://127.0.0.1:9"}));
+    assert!(t["ok"] == false && t["text"].as_str().unwrap().contains("nicht erreichbar"), "{t}");
+}
+
+#[test]
+fn wechsel_zwischen_github_und_eigenem_server() {
+    let w = World::new("server");
+    let list = Arc::new(Mutex::new((Value::Null, Vec::<u8>::new())));
+    let l = list.clone();
+    let base = http(move |_, url, _, _| {
+        let l = l.lock().unwrap();
+        if url == "/releases" { (200, json!([l.0]).to_string().into_bytes()) } else { (200, l.1.clone()) }
+    });
+    let release = |tag: &str, date: &str, content: &str| {
+        let b = mrpack(json!([mr_mod(&w, "create-1.jar", "Create", content, "required")]), "neoforge", &[]);
+        *list.lock().unwrap() = (json!({"tag_name": tag, "published_at": date, "assets": [{"name": "p.mrpack", "browser_download_url": format!("{base}/d/{tag}"), "digest": format!("sha256:{}", psychose::util::sha256(&b))}]}), b);
+    };
+    let Location::Releases { list: url, home, .. } = format!("release:{base}").parse().unwrap() else { panic!() };
+    let github = Location::Releases { list: url, home, modrinth: w.modrinth.clone() };
+    let go = |from: &Location| w.updater().update(from, &BTreeMap::new(), false, &|_| {}).unwrap().version;
+
+    release("g1", "2026-01-01T10:00:00Z", "create 1");
+    assert_eq!(go(&github), "g1");
+    let v = pack_file(&w, "e.mrpack", "e1", vec![mr_mod(&w, "create-1.jar", "Create", "create 2", "required")], &[]);
+    publish_file(&w, &v, "");
+    assert_eq!(go(&w.at), "e1");
+    assert_eq!(text(&w.dir("mods/create-1.jar")), "create 2");
+    release("g2", "2099-01-01T10:00:00Z", "create 3");
+    assert_eq!(go(&github), "g2");
+    assert_eq!(text(&w.dir("mods/create-1.jar")), "create 3");
+}
+
+fn pakete(w: &World, v: &str, inhalt: &str) -> Vec<PathBuf> {
+    [("amd64.AppImage", "\x7fELF"), ("x64-setup.exe", "MZ"), ("amd64.deb", "!<arch>")].iter().map(|(end, magic)| {
+        let p = w.tmp.path().join(format!("Psychose Updater_{v}_{end}"));
+        fs::write(&p, format!("{magic}{inhalt}")).unwrap();
+        p
+    }).collect()
+}
+
+fn verteile_app(w: &World, v: &str, inhalt: &str) {
+    let (r, files) = psychose::appupdate::prepare(&pakete(w, v, inhalt), None, 1).unwrap();
+    w.target().upload(&files, ("app.json", &sign::seal(&r, &w.key).unwrap()), "App", &|_| {}).unwrap();
+}
+
+/// Das Server-Programm als kleines Skript, damit sein Start geprüft werden kann
+fn skript(v: &str) -> Vec<u8> {
+    format!("#!/bin/sh\n[ \"$1\" = --version ] && echo psychose {v} || echo \"neu {v}\"\n").into_bytes()
+}
+
+#[test]
+fn app_vom_eigenen_server() {
+    use psychose::appupdate::*;
+    let w = World::new("server");
+    w.publish("1");
+    let keys = w.updater().keys;
+    verteile_app(&w, "0.2.0", "eigen");
+    let weg = "http://127.0.0.1:9/releases";
+
+    // GitHub nicht erreichbar, der eigene Server reicht
+    let (mut a, _) = app(&w, &w.dirs());
+    a.version = "0.1.0".into();
+    a.project = weg.into();
+    a.call("source", einladung(&w)).unwrap();
+    for (system, inhalt) in [("deb", "!<arch>eigen"), ("linux", "\x7fELFeigen")] {
+        a.package = Some(system.into());
+        a.refresh();
+        let s = a.call("state", json!({})).unwrap()["app_update"].clone();
+        assert_eq!(s["version"], "0.2.0", "{system}");
+        assert_eq!(text(Path::new(s["file"].as_str().unwrap())), inhalt);
+    }
+
+    // Gleich neu: der eigene Server. Neuer gewinnt, egal woher.
+    let gleich = projekt(vec![("client-v0.2.0", vec![("Psychose-Updater_0.2.0_amd64.AppImage", b"github".to_vec())])]);
+    let pick = |list: &str| newest(list, &w.at, &keys, "linux").unwrap().unwrap();
+    assert!(!pick(&gleich).files["linux"].path.contains("://"));
+    let neuer = projekt(vec![("client-v0.3.0", vec![("Psychose-Updater_0.3.0_amd64.AppImage", b"github".to_vec())])]);
+    assert_eq!(pick(&neuer).app, "0.3.0");
+    // Fehlt dort die Datei für dieses System, zählt der andere
+    assert_eq!(newest(&neuer, &w.at, &keys, "deb").unwrap().unwrap().app, "0.2.0");
+
+    // Die Dateien lassen sich nicht vertauschen, weder beim Hochladen noch danach
+    let app_json = fs::read(w.root().join("app.json")).unwrap();
+    assert!(w.target().upload(&[], ("server-app.json", &app_json), "x", &|_| {}).is_err());
+    fs::write(w.root().join("server-app.json"), &app_json).unwrap();
+    assert!(latest_index(SERVER_INDEX, &w.at, &keys).unwrap_err().to_string().contains("unerlaubte Datei"));
+    fs::remove_file(w.root().join("server-app.json")).unwrap();
+}
+
+/// Server-Programm und App aus den Releases kopieren, danach reicht der eigene Server.
+#[test]
+fn kopieren_und_server_programm_vom_eigenen_server() {
+    use psychose::appupdate::*;
+    let w = World::new("server");
+    w.publish("1");
+    let keys = w.updater().keys;
+    let list = projekt(vec![
+        ("client-v0.2.0-alpha", vec![("Psychose.Updater_0.2.0_amd64.deb", b"deb".to_vec()), ("Psychose.Updater_0.2.0_amd64.AppImage", b"image".to_vec()), ("Psychose.Updater_0.2.0_x64-setup.exe", b"exe".to_vec())]),
+        ("server-v9.0.0", vec![("psychose-server-linux-x64", skript("9.0.0")), ("psychose-server-windows-x64.exe", b"MZ".to_vec())]),
+    ]);
+    let copy = |t: &Target| mirror(&list, t, &[], &w.key, 1, &|_| {}).unwrap();
+    assert_eq!(copy(&w.target()), (Some("0.2.0".into()), Some("9.0.0".into())));
+    assert_eq!(copy(&w.target()), (None, None));
+    // GitHub lädt noch hoch: nichts Halbes kopieren
+    let halb = projekt(vec![("client-v0.3.0", vec![("Psychose.Updater_0.3.0_amd64.deb", b"deb".to_vec())])]);
+    assert!(mirror(&halb, &w.target(), &[], &w.key, 1, &|_| {}).unwrap_err().to_string().contains("nicht vollständig"));
+    let server = latest_index(SERVER_INDEX, &w.at, &keys).unwrap().unwrap();
+    assert_eq!(server.files.keys().collect::<Vec<_>>(), ["server-linux", "server-windows"]);
+    let app = latest(&w.at, &keys).unwrap().unwrap();
+    assert_eq!(app.files.keys().collect::<Vec<_>>(), ["deb", "linux", "windows"]);
+    assert_eq!(psychose::http::get(&w.at.url(&app.files["deb"].path), 100).unwrap(), b"deb");
+    // Auch in einen Ordner
+    let ordner = w.tmp.path().join("ordner");
+    assert_eq!(copy(&Target::Folder(ordner.clone())), (Some("0.2.0".into()), Some("9.0.0".into())));
+    assert!(ordner.join("app.json").is_file() && ordner.join("server-app.json").is_file());
+    assert_eq!(copy(&Target::Folder(ordner)), (None, None));
+
+    // Bei GitHub baut der zweite Commit auf dem ersten auf
+    let g = World::new("github");
+    g.publish("1");
+    assert_eq!(copy(&g.target()), (Some("0.2.0".into()), Some("9.0.0".into())));
+    assert_eq!(copy(&g.target()), (None, None));
+
+    if cfg!(target_os = "linux") {
+        let exe = w.tmp.path().join("psychose-bin");
+        fs::write(&exe, "alt").unwrap();
+        let weg = "http://127.0.0.1:9/releases";
+        assert!(self::server_update(weg, &exe, "9.0.0", &w).unwrap().is_none());
+        assert_eq!(self::server_update(weg, &exe, "0.1.0", &w).unwrap().as_deref(), Some("9.0.0"));
+        assert_eq!(fs::read(&exe).unwrap(), skript("9.0.0"));
+        // Das Programm selbst findet den eigenen Server über die Einladung
+        fs::remove_file(&exe).unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_psychose"), &exe).unwrap();
+        let invite = format!("{}#{}", w.quelle().from, w.quelle().keys[0]);
+        let o = std::process::Command::new(&exe).args(["update", "--side", "server", "--dir", "server", "--einladung", &invite])
+            .current_dir(w.tmp.path()).env("HOME", w.tmp.path()).env("PSYCHOSE_PROJEKT", projekt(vec![])).output().unwrap();
+        let o = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        assert!(o.contains("auf Version 9.0.0") && o.contains("neu 9.0.0"), "{o}");
+    }
+}
+
+fn server_update(list: &str, exe: &Path, have: &str, w: &World) -> anyhow::Result<Option<String>> {
+    psychose::appupdate::server(list, exe, have, Some((&w.at, &w.updater().keys)))
+}
+
+#[test]
+fn app_admin_mit_mrpack() {
+    let w = World::new("server");
+    let d = w.dirs();
+    let (mut a, _) = app(&w, &d);
+    a.project = projekt(vec![
+        ("client-v0.2.0", vec![("Psychose-Updater_0.2.0_amd64.AppImage", b"image".to_vec()), ("Psychose-Updater_0.2.0_amd64.deb", b"deb".to_vec()), ("Psychose-Updater_0.2.0_x64-setup.exe", b"exe".to_vec())]),
+        ("server-v0.3.0", vec![("psychose-server-linux-x64", b"x".to_vec()), ("psychose-server-windows-x64.exe", b"MZ".to_vec())]),
+    ]);
+    let go = |n: &str, v: Value| a.call(&format!("admin_{n}"), v);
+    go("create", json!({"code": "lang genug"})).unwrap();
+    let public = go("status", json!({})).unwrap()["public"].as_str().unwrap().to_string();
+    // Ein eigener Server, der den Schlüssel aus der App kennt
+    let dir = w.tmp.path().join("eigener");
+    let host = Host::bind("127.0.0.1:0", dir.clone(), TOKEN.into(), vec![public.clone()]).unwrap();
+    let base = format!("http://{}", host.addr().unwrap());
+    std::thread::spawn(move || host.run());
+    go("config", json!({"to": base, "token": "falsch"})).unwrap();
+    let t = go("test", json!({})).unwrap();
+    assert!(t["ok"] == false && t["text"].as_str().unwrap().contains("Zugang"), "{t}");
+    go("config", json!({"token": TOKEN})).unwrap();
+    assert_eq!(go("test", json!({})).unwrap()["ok"], true);
+    assert!(go("app", json!({})).unwrap().is_null());
+
+    // Ohne Instanz und NeoForge-Version
+    let v1 = pack_file(&w, "p.mrpack", "4.0", vec![mr_mod(&w, "create-1.jar", "Create", "create 1", "required")], &[]);
+    assert!(go("publish", json!({"version": "4.0", "notes": "", "file": v1})).unwrap_err().to_string().contains("prüfen"));
+    let c = go("pack", json!({"file": v1})).unwrap();
+    assert!(c["next"] == "4.0" && c["previous"].is_null() && c["files"] == 1 && c["bytes"].as_u64().unwrap() > 0 && c["changes"].is_array(), "{c}");
+    pack_file(&w, "p.mrpack", "4.0", vec![mr_mod(&w, "create-1.jar", "Create", "create 1b", "required")], &[]);
+    assert!(go("publish", json!({"version": "4.0", "notes": "", "file": v1})).unwrap_err().to_string().contains("geändert"));
+    assert!(!dir.join("latest.json").exists());
+    go("pack", json!({"file": v1})).unwrap();
+    go("publish", json!({"version": "4.0", "notes": "Los", "file": v1})).unwrap();
+    assert_eq!(go("pack", json!({"file": v1})).unwrap()["unchanged"], true);
+    let t = go("test", json!({})).unwrap();
+    assert!(t["ok"] == true && t["text"].as_str().unwrap().contains("Version 4.0 ist erreichbar"), "{t}");
+    assert!(a.call("history", json!({})).unwrap().as_array().unwrap().iter().any(|e| e["title"] == "Version 4.0 veröffentlicht"));
+    assert_eq!(a.call("state", json!({})).unwrap()["source"], base);
+    // Versionsnummer schon vergeben: die nächste wird vorgeschlagen
+    let v2 = pack_file(&w, "p2.mrpack", "4.0", vec![mr_mod(&w, "create-2.jar", "Create", "create 2", "required")], &[]);
+    let c = go("pack", json!({"file": v2})).unwrap();
+    assert!(c["next"] == "4.1" && c["previous"] == "4.0", "{c}");
+    // Inzwischen veröffentlicht ein anderer Admin: nicht blind überschreiben
+    let neu = pack_file(&w, "p3.mrpack", "4.0.1", vec![mr_mod(&w, "create-3.jar", "Create", "create 3", "required")], &[]);
+    let vorher = fs::read(dir.join("latest.json")).unwrap();
+    go("pack", json!({"file": neu})).unwrap();
+    go("publish", json!({"version": "4.0.1", "notes": "", "file": neu})).unwrap();
+    go("pack", json!({"file": v2})).unwrap();
+    let nachher = fs::read(dir.join("latest.json")).unwrap();
+    fs::write(dir.join("latest.json"), vorher).unwrap();
+    assert!(go("publish", json!({"version": "4.1", "notes": "", "file": v2})).unwrap_err().to_string().contains("noch einmal"));
+    fs::write(dir.join("latest.json"), nachher).unwrap();
+
+    assert_eq!(go("mirror", json!({})).unwrap(), json!({"app": "0.2.0", "server": "0.3.0"}));
+    assert_eq!(go("mirror", json!({})).unwrap(), json!({"app": null, "server": null}));
+    let s = go("app", json!({})).unwrap();
+    assert!(s["version"] == "0.2.0" && s["server"] == "0.3.0", "{s}");
+    assert!(s["links"]["linux"].as_str().unwrap().starts_with(&base) && s["server_links"]["linux"].as_str().unwrap().ends_with("psychose-server-linux-x64"), "{s}");
+}
+
+#[test]
+fn einrichten_mit_einladung_auf_der_kommandozeile() {
+    let w = World::new("server");
+    w.publish("1");
+    let home = w.tmp.path().join("cli-heim");
+    fs::create_dir_all(home.join("spiel")).unwrap();
+    let invite = format!("{}#{}", w.quelle().from, w.quelle().keys[0]);
+    let run = |args: &[&str]| {
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_psychose")).args(args).current_dir(&home).env("HOME", &home).env("XDG_DATA_HOME", home.join("daten")).output().unwrap();
+        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    };
+    let (ok, o) = run(&["setup", "--einladung", &invite, "--dir", "spiel"]);
+    assert!(ok, "{o}");
+    assert_eq!(text(&home.join("spiel/mods/create-1.jar")), "create 1");
+    assert_eq!(Quelle::read(&home.join("spiel")).unwrap().from, w.quelle().from);
+    // Genau eins von --source und --mrpack
+    for args in [&["publish", "--to", "https://x.de", "--version", "1"][..], &["publish", "--to", "https://x.de", "--source", "a", "--mrpack", "b", "--version", "1"]] {
+        let (ok, o) = run(args);
+        assert!(!ok && o.contains("--mrpack"), "{o}");
+    }
 }

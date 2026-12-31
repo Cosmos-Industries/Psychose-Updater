@@ -3323,7 +3323,7 @@ dependencies = [
 
 [[package]]
 name = "psychose"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -3348,7 +3348,7 @@ dependencies = [
 
 [[package]]
 name = "psychose-updater"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "psychose",

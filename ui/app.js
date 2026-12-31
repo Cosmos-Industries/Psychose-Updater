@@ -20,7 +20,11 @@ const store=(k,v)=>{try{if(v===undefined)return JSON.parse(localStorage.getItem(
 /* D ist der letzte Stand des Updaters, S nur das, was der Nutzer gerade in der Anzeige macht. */
 let D=null;
 const S={role:"player",view:"home",picked:null,theme:"kupfer",mode:"system",q:"",side:"all",cat:"Alle",sort:"cat",naming:false,
-  mods:[],history:[],myCats:store("kategorien")||{},extraCats:store("eigene-kategorien")||[],admin:null,appInfo:null,cmp:null,cmpErr:"",topic:"Alle",reports:null,server:null,notes:"",version:"",invite:"",inviteErr:""};
+  mods:[],history:[],myCats:store("kategorien")||{},extraCats:store("eigene-kategorien")||[],admin:null,appInfo:null,cmp:null,cmpErr:"",topic:"Alle",reports:null,server:null,notes:"",version:"",invite:"",inviteErr:"",
+  /* Admin: Art des Speicherorts (null = wie gespeichert), Eingaben ohne Speichern, Weg zum Veröffentlichen */
+  kind:null,conf:{},test:null,mirroring:false,way:store("weg")==="instance"?"instance":"mrpack",mr:null,mrFile:"",mrErr:""};
+/* Beim Wechsel des Admins nichts Altes stehen lassen */
+const resetAdmin=()=>Object.assign(S,{admin:null,appInfo:null,cmp:null,cmpErr:"",reports:null,kind:null,conf:{},test:null,mr:null,mrFile:"",mrErr:"",notes:"",version:""});
 
 /* Aussehen: wird gespeichert, "system" folgt dem Betriebssystem */
 const dark=matchMedia("(prefers-color-scheme:dark)");
@@ -69,8 +73,8 @@ const pill=spring(y=>{const p=$(".pill");if(p)p.style.transform=`translateY(${y}
 async function go(view){S.view=view;S.q="";await load();draw(true);askServer();main.scrollTop=0;main.focus({preventScroll:true})}
 let navHtml="";
 function nav(){
-  const list=isSetup()?[["setup","Einrichtung"],["history","Verlauf"]]:VIEWS[S.role].filter(v=>!(S.role==="admin"&&S.admin?.release&&v[0]==="mods")),bad=D.problems.length+used().filter(l=>l.hint).length;
-  const count={home:bad,publish:S.cmp?.changes?.length||0,reports:S.reports?.list?.length||0};
+  const list=isSetup()?[["setup","Einrichtung"],["history","Verlauf"]]:VIEWS[S.role].filter(v=>!(S.role==="admin"&&(S.admin?.release||S.way==="mrpack")&&v[0]==="mods")),bad=D.problems.length+used().filter(l=>l.hint).length;
+  const count={home:bad,publish:found()?.changes?.length||0,reports:S.reports?.list?.length||0};
   const h=`<span class="pill"></span>`+list.map(([id,n])=>`<button data-go="${id}" ${id===S.view?'aria-current="page"':""}>${n}${count[id]?`<span class="count">${count[id]}</span>`:""}</button>`).join("");
   if(h!==navHtml){navHtml=h;$("#nav").innerHTML=h;const b=$("[aria-current]",$("#nav"));if(b)pill.set(b.offsetTop);$(".pill").hidden=!b}
   $(".leave").hidden=S.role!=="admin";
@@ -102,7 +106,7 @@ function step(){
 const btn=(act,label,data={},cls="")=>`<button class="btn ${cls}" data-act="${act}" ${Object.entries(data).map(([k,v])=>`data-${k}="${esc(v)}"`).join(" ")}>${esc(label)}</button>`;
 const changes=items=>`<ul>${items.map(c=>`<li><span class="tag ${c.kind}">${WORD[c.kind]}</span><span>${esc(c.text)}</span></li>`).join("")}</ul>`;
 const release=r=>`<article class="log"><h2>Version ${esc(r.version)}<span class="small soft">${r.time?day(r.time):""}</span></h2>${r.notes?`<p>${esc(r.notes)}</p>`:""}${changes(r.changes)}</article>`;
-const seg=(key,opts)=>`<div class="seg" role="group">${opts.map(([v,n])=>`<button data-pick="${key}" data-val="${v}" aria-pressed="${S[key]===v}">${n}</button>`).join("")}</div>`;
+const seg=(key,opts,val=S[key],label="",cls="")=>`<div class="seg ${cls}" role="group" ${label?`aria-label="${label}"`:""}>${opts.map(([v,n])=>`<button type="button" data-pick="${key}" data-val="${v}" aria-pressed="${val===v}">${n}</button>`).join("")}</div>`;
 const themes=()=>`<div class="list"><div class="item"><span class="grow"><h3>Helligkeit</h3></span>${seg("mode",[["system","System"],["light","Hell"],["dark","Dunkel"]])}</div>
   <div class="item" style="padding:0"><div class="themes" role="radiogroup" aria-label="Farbe">${THEMES.map(([id,n,h,c])=>`<label class="theme"><input class="sr" type="radio" name="theme" value="${id}" ${S.theme===id?"checked":""}><i style="--h:${h};--c:${c}"></i>${n}</label>`).join("")}</div></div></div>`;
 const progress=()=>`<h1>${esc(D.job.title)}</h1><div class="bar" role="progressbar" aria-label="${esc(D.job.title)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i style="transform:scaleX(${bar.x})"></i></div><p class="soft num" id="step">${esc(D.job.step)}</p><div class="row-btn"><button class="btn" data-go="history">Alle Schritte ansehen</button></div>`;
@@ -148,7 +152,22 @@ const pickLaunchers=()=>`<div class="list">${D.launchers.filter(l=>!l.used&&!D.p
 const manageLaunchers=()=>{const many=D.launchers.length>1;return `<div class="list launchers">${D.launchers.map(l=>`<div class="item">${glyph(l.name)}<span class="grow"><h3>${esc(l.name)}</h3><p>${!l.used?`Gefunden, noch nicht eingerichtet. ${DOES[l.how]}`:`${l.default&&used().length>1?"Standard für „Spielen“. ":""}${l.found?`Version ${esc(l.version||"unbekannt")}${l.mismatch?", passt nicht zum Server":""}. Die Starthilfe sucht vor jedem Spielstart nach Updates.`:"Der Ordner ist nicht mehr da."}`}</p>${l.used?`<p class="mono">${esc(l.dir)}</p>`:""}</span>
   <span class="acts">${!l.used?btn("addl","Einrichten",{id:l.id}):(l.default?"":btn("std","Als Standard",{id:l.id}))+(many&&l.found?btn("move","Umziehen",{id:l.id}):"")+(l.found?btn("show","Ordner öffnen",{path:l.dir}):"")+btn("dropl","Nicht mehr nutzen",{id:l.id})}</span></div>`).join("")}</div>`};
 const sw=(key,title,info)=>`<label class="item"><span class="grow"><h3>${title}</h3><p>${info}</p></span><input class="sw" type="checkbox" role="switch" data-set="${key}" ${D.settings[key]?"checked":""}></label>`;
-const field=(k,label,info,val,extra="")=>`<div class="item field"><label class="grow" for="f-${k}"><h3>${label}</h3>${info?`<p>${info}</p>`:""}</label><input id="f-${k}" data-conf="${k}" type="text" value="${esc(val)}" autocomplete="off" spellcheck="false" ${extra}></div>`;
+/* Was noch nicht gespeichert ist, steht in S.conf und übersteht jedes neue Zeichnen */
+const field=(k,label,info,val,extra="",id=`f-${k}`,after="")=>`<div class="item field"><label class="grow" for="${id}"><h3>${label}</h3>${info?`<p>${info}</p>`:""}</label><input id="${id}" data-conf="${k}" data-saved="${esc(val)}" type="text" value="${esc(S.conf[id]??val)}" autocomplete="off" spellcheck="false" ${extra}>${after}</div>`;
+/* Art des Speicherorts, so wie er gespeichert ist */
+const kindOf=a=>a.release?"gh":a.folder?"dir":!a.to||/^(github:|https:\/\/github\.com\/)/.test(a.to)?"gh":"web";
+/* Das Ergebnis des gewählten Wegs */
+const found=()=>S.way==="mrpack"?S.mr:S.cmp;
+const head=(h,p)=>`<div class="head"><div><h1>${h}</h1><p class="sub">${p}</p></div></div>`;
+/* Gefundene Änderungen, Notiz und Version, für beide Wege gleich */
+function result(c,since,top){
+  const gone=c.changes.filter(x=>x.kind==="remove").length,n=c.changes.length;
+  return head(n===1?"Eine Änderung gefunden":n?`${n} Änderungen gefunden`:"Neue Version bereit",`${since} Hochgeladen ${c.files===1?"wird eine Datei":`werden ${c.files} Dateien`}, ${mb(c.bytes)}.`)+top+
+    (n?`<div class="list" style="margin-top:1rem">${c.changes.map(x=>`<div class="item">${glyph(x.text.split(" ")[0])}<span class="grow"><h3>${esc(x.text)}</h3></span><span class="tag ${x.kind}">${WORD[x.kind]}</span></div>`).join("")}</div>`:"")+
+    `${c.warnings.map(w=>`<p class="note">${esc(w)}</p>`).join("")}${gone?`<p class="note"><b>Etwas wird entfernt.</b> Bei Mods für die Weltgenerierung vorher auf dem Testserver prüfen und ein Backup machen.</p>`:""}
+    <section class="sec"><h2><label for="notes">Was sollen die Spieler wissen?</label></h2><textarea id="notes">${esc(S.notes)}</textarea><p class="small soft">Die Liste der Änderungen wird automatisch angehängt.</p></section>
+    <div class="row-btn"><label for="version">Version</label><input type="text" id="version" size="8" value="${esc(S.version)}">${btn("publish","Veröffentlichen",{},"main")}</div>`;
+}
 
 const PAGE={
   setup(){
@@ -188,21 +207,25 @@ const PAGE={
   publish(){
     const a=S.admin,c=S.cmp;if(!a)return `<p class="empty">Lädt</p>`;
     const src=a.sources.find(s=>s.dir===a.source);
-    const head=(h,p)=>`<div class="head"><div><h1>${h}</h1><p class="sub">${p}</p></div></div>`;
     const from=`<div class="list"><div class="item"><span class="grow"><h3><label for="src">Quelle</label></h3><p class="mono">${esc(a.source||"Keine Instanz mit Mods gefunden")}</p></span><select id="src" data-sel="source">${a.sources.map(s=>`<option value="${esc(s.dir)}" ${s.dir===a.source?"selected":""}>${esc(s.name)}, ${esc(s.launcher)}, ${s.mods} Mods</option>`).join("")}${a.source&&!src?`<option selected>Eigener Ordner</option>`:""}</select>${btn("srcFolder","Anderer Ordner")}</div></div>`;
     if(D.job)return hero("","","");
     if(a.release)return head("Neue Version herausgeben",`Aktuell ist ${D.pack?`Version ${esc(D.pack.version)}`:"noch nichts geladen"}.`)+`<ol class="howto"><li>Modpack im Launcher als <b>.mrpack</b> exportieren, zum Beispiel in Prism oder der Modrinth App. Mods, config und die Serverliste <span class="mono">servers.dat</span> mit auswählen.</li><li>Auf GitHub ein neues Release anlegen und die Datei anhängen. Der Text dort ist der Changelog.</li><li>Fertig. Alle Apps holen sich das neueste Release, auch Alpha und Beta. Der Server beim nächsten Neustart.</li></ol>${a.unknown?.length?`<p class="note"><b>Nicht bei Modrinth veröffentlicht:</b> ${esc(a.unknown.join(", "))}. Mods sind Programme und laufen bei allen Spielern. Liefere sie nur mit, wenn du der Quelle vertraust.</p>`:""}<p class="note">Das Repo ist öffentlich. Prüfe vorher, dass in den Configs keine Passwörter oder Tokens stehen.</p><div class="row-btn">${btn("copy","Adresse für neue Releases kopieren",{text:`https://github.com/${a.to.replace(/^release:|^https:\/\/github\.com\/|\/releases$/g,"")}/releases/new`},"main")}${btn("check","Jetzt prüfen")}</div>`;
-    if(!a.to||!(a.token||a.folder))return head("Fast fertig","Trage noch ein, wo das Modpack liegen soll. Danach vergleicht der Updater von selbst.")+from+`<div class="row-btn"><button class="btn main" data-go="place">Speicherort eintragen</button></div>`;
-    if(S.cmpErr)return head("Vergleich hat nicht geklappt",esc(S.cmpErr))+from+`<div class="row-btn">${btn("compare","Noch einmal","", "main")}</div>`;
-    if(!c)return head("Vergleiche","")+from;
-    if(c.unknown)return head(c.unknown.length===1?"Eine Mod ist unbekannt":`${c.unknown.length} Mods sind unbekannt`,"Diese Dateien gibt es nicht bei Modrinth. Entscheide einmal, der Updater merkt es sich auch für neue Versionen.")+`<div class="list">${c.unknown.map(f=>`<div class="item">${glyph(f)}<span class="grow"><h3>${esc(f)}</h3></span><span class="acts">${btn("rule","Nicht mitliefern",{file:f,do:"ignore"})}${btn("rule","Link angeben",{file:f,do:"url"})}${btn("rule","Selbst hochladen",{file:f,do:"host"})}</span></div>`).join("")}</div><p class="small soft" style="margin-top:.6rem">Selbst hochladen nur, wenn der Autor es erlaubt.</p><section class="sec">${from}</section>`;
-    if(c.unchanged)return head("Alles veröffentlicht",`Deine Instanz entspricht genau der aktuellen Version ${esc(D.pack?.version||"")}.`)+from+`<div class="row-btn">${btn("compare","Noch einmal vergleichen")}</div>`;
-    const gone=c.changes.filter(x=>x.kind==="remove").length;
-    return head(c.changes.length===1?"Eine Änderung gefunden":`${c.changes.length} Änderungen gefunden`,`${c.previous?`Verglichen mit Version ${esc(c.previous)}`:"Erste Veröffentlichung"}. Hochgeladen werden ${c.files} Dateien, ${mb(c.bytes)}.`)+from+
-      `<div class="list" style="margin-top:1rem">${c.changes.map(x=>`<div class="item">${glyph(x.text.split(" ")[0])}<span class="grow"><h3>${esc(x.text)}</h3></span><span class="tag ${x.kind}">${WORD[x.kind]}</span></div>`).join("")}</div>
-      ${c.warnings.map(w=>`<p class="note">${esc(w)}</p>`).join("")}${gone?`<p class="note"><b>Etwas wird entfernt.</b> Bei Mods für die Weltgenerierung vorher auf dem Testserver prüfen und ein Backup machen.</p>`:""}
-      <section class="sec"><h2><label for="notes">Was sollen die Spieler wissen?</label></h2><textarea id="notes">${esc(S.notes)}</textarea><p class="small soft">Die Liste der Änderungen wird automatisch angehängt.</p></section>
-      <div class="row-btn"><label for="version">Version</label><input type="text" id="version" size="8" value="${esc(S.version)}">${btn("publish","Veröffentlichen",{},"main")}</div>`;
+    const mr=S.way==="mrpack",ways=seg("way",[["mrpack",".mrpack-Datei (empfohlen)"],["instance","Aus einer Instanz"]],S.way,"Weg zum Veröffentlichen","big ways");
+    if(!a.to||!(a.token||a.folder))return head("Fast fertig",`Trage noch ein, wo das Modpack liegen soll. ${mr?"Danach kannst du deine .mrpack hochladen.":"Danach vergleicht der Updater von selbst."}`)+ways+(mr?"":from)+`<div class="row-btn"><button class="btn main" data-go="place">Speicherort eintragen</button></div>`;
+    const now=D.pack?`Version ${esc(D.pack.version)}`:"noch nichts";
+    if(mr){
+      const file=`<div class="list"><div class="item"><span class="grow"><h3>Gewählte Datei</h3><p class="mono">${esc(S.mrFile)}</p></span><span class="acts">${btn("packAgain","Neu prüfen")}${btn("pickPack","Andere Datei")}</span></div></div>`,m=S.mr;
+      if(S.mrErr)return ways+head("Das hat nicht geklappt",esc(S.mrErr))+file;
+      if(!m)return ways+(S.mrFile?head("Prüfe die Datei","")+file:head("Neue Version herausgeben",`Aktuell ist ${now} veröffentlicht.`)+
+        `<ol class="howto"><li>Modpack im Launcher als <b>.mrpack</b> exportieren, zum Beispiel in Prism oder der Modrinth App. Mods, config und die Serverliste <span class="mono">servers.dat</span> mit auswählen.</li><li>Die Datei hier wählen. Du siehst zuerst alle Änderungen.</li><li>Veröffentlichen. Alle Apps und der Server holen sich die neue Version.</li></ol><div class="row-btn">${btn("pickPack",".mrpack-Datei wählen",{},"main")}</div>`);
+      if(m.unchanged)return ways+head("Alles veröffentlicht",`Diese Datei entspricht genau der aktuellen ${now}.`)+file;
+      return ways+result(m,m.previous?`Verglichen mit Version ${esc(m.previous)}.`:"Erste Veröffentlichung.",file);
+    }
+    if(S.cmpErr)return ways+head("Vergleich hat nicht geklappt",esc(S.cmpErr))+from+`<div class="row-btn">${btn("compare","Noch einmal",{},"main")}</div>`;
+    if(!c)return ways+head("Vergleiche","")+from;
+    if(c.unknown)return ways+head(c.unknown.length===1?"Eine Mod ist unbekannt":`${c.unknown.length} Mods sind unbekannt`,"Diese Dateien gibt es nicht bei Modrinth. Entscheide einmal, der Updater merkt es sich auch für neue Versionen.")+`<div class="list">${c.unknown.map(f=>`<div class="item">${glyph(f)}<span class="grow"><h3>${esc(f)}</h3></span><span class="acts">${btn("rule","Nicht mitliefern",{file:f,do:"ignore"})}${btn("rule","Link angeben",{file:f,do:"url"})}${btn("rule","Selbst hochladen",{file:f,do:"host"})}</span></div>`).join("")}</div><p class="small soft" style="margin-top:.6rem">Selbst hochladen nur, wenn der Autor es erlaubt.</p><section class="sec">${from}</section>`;
+    if(c.unchanged)return ways+head("Alles veröffentlicht",`Deine Instanz entspricht genau der aktuellen ${now}.`)+from+`<div class="row-btn">${btn("compare","Noch einmal vergleichen")}</div>`;
+    return ways+result(c,c.previous?`Verglichen mit Version ${esc(c.previous)}.`:"Erste Veröffentlichung.",from);
   },
   reports(){
     const r=S.reports;if(!r)return `<p class="empty">Lädt</p>`;
@@ -213,12 +236,25 @@ const PAGE={
   place(){
     const a=S.admin;if(!a)return `<p class="empty">Lädt</p>`;
     const copy=(t,h,p)=>`<div class="item"><span class="grow"><h3>${h}</h3><p>${p}</p><p class="mono">${esc(t)}</p></span>${btn("copy","Kopieren",{text:t})}</div>`;
+    const was=kindOf(a),kind=S.kind||was,same=kind===was;
+    /* Jede Art hat eigene Felder, sonst wandert eine alte Adresse mit */
+    const to=same?(kind==="gh"?a.to.replace(/^release:(?!.*:\/\/)/,""):a.to):"",stored=same&&a.token;
+    const full=kind!=="gh"||(same&&!!a.to&&!a.release);
+    const secret=(label,info)=>field("token",label,stored?"Ist gespeichert und mit deinem Code verschlüsselt.":info,"",`type="password" placeholder="${stored?"Unverändert":""}"`,`f-token-${kind}`);
+    const addr=(label,info,hint)=>field("to",label,info,to,`placeholder="${hint}"`,`f-to-${kind}`);
+    const place=kind==="gh"?addr("Adresse","besitzer/repo: Das Modpack liegt als Release auf GitHub. Mit github:besitzer/repo lädt die App selbst hoch.","besitzer/repo")+secret("Zugang",full?"GitHub-Token mit Schreibrecht.":"GitHub-Token mit Schreibrecht. Nur nötig, um Pakete der App zu verteilen."):
+      kind==="web"?addr("Adresse","Unter dieser Adresse läuft „psychose serve“.","https://pack.example.de")+secret("Zugangstoken","Der Wert von PSYCHOSE_TOKEN, mit dem „psychose serve“ läuft."):
+      addr("Öffentliche Adresse","Unter ihr ist der Inhalt des Ordners erreichbar.","https://example.de/pack")+field("folder","Ordner","Hier legt die App alle Dateien ab.",a.folder||"","","f-folder",`<button class="btn" type="button" data-act="pickDir">Ordner wählen</button>`);
+    const help={gh:"Du brauchst nichts als ein öffentliches Repo auf GitHub.",web:"Das kann jeder Server sein. Er muss nicht der Minecraft-Server sein, er steht für sich, so wie GitHub.",dir:"Für jeden Webserver, Webspace oder ein NAS. Er muss nicht der Minecraft-Server sein. Lade nach jedem Veröffentlichen den Inhalt des Ordners dorthin hoch, <b>latest.json zuletzt</b>. Ist der Ordner schon der Webordner, entfällt das."}[kind];
+    const t=S.test;
     return `<div class="head"><div><h1>Speicherort</h1><p class="sub">Von hier laden alle Spieler und der Server das Modpack.</p></div></div>
     ${a.invite?`<div class="list">${a.preset?copy(a.preset.code,"Einladungscode",`Gilt nur für Apps mit dieser Config-Datei: ${esc(a.preset.file)}`):""}<div class="item"><span class="grow"><h3>${a.preset?"Neuer Code":"Kurzer Einladungscode"}</h3><p>${a.preset?"Erzeugt Code und Config-Datei neu. Neue Spieler brauchen dann auch die neue Datei.":"Erzeugt einen Code und eine verschlüsselte Config-Datei. Sie kommt neben das Programm oder fest in die App."}</p></span>${btn("preset","Erzeugen")}</div>${copy(a.invite,a.preset?"Lange Einladung":"Einladung für Spieler","Funktioniert mit jeder App, auch ohne Config-Datei.")}${copy(a.server,"Befehl für den Minecraft-Server","Vor dem Serverstart ausführen. Gleicht die Mods ab und richtet den Empfang von Feedback und Fehlerberichten ein.")}</div>`:""}
-    <form id="conf"><section class="sec"><h2>Modpack</h2><div class="list">
-    ${field("to","Adresse","besitzer/repo: Modpack als GitHub-Release. Oder github:besitzer/repo und https://dein-server.de/pack zum Hochladen aus der App.",a.to)}
-    ${field("token","Zugang",a.token?"Ist gespeichert und mit deinem Code verschlüsselt.":a.release?"Nur nötig, um neue Versionen der App zu verteilen. GitHub-Token mit Schreibrecht.":"GitHub-Token oder PSYCHOSE_TOKEN deines Servers.","",`type="password" placeholder="${a.token?"Unverändert":""}"`)}
-    ${a.release?"</div></section>":`${field("folder","Ordner statt Hochladen","Für einen vorhandenen Webserver, sonst leer lassen.",a.folder||"")}</div></section>
+    <form id="conf" novalidate><section class="sec"><h2>Wo liegt das Modpack?</h2>${seg("kind",[["gh","GitHub"],["web","Eigener Server"],["dir","Ordner / SFTP"]],kind,"Wo liegt das Modpack?","big")}
+    <p class="soft help">${help}</p><div class="list">${place}</div>
+    <div class="row-btn"><button class="btn main">Speichern</button><button class="btn" type="button" data-act="test" ${t?.busy||!a.to?"disabled":""}>${t?.busy?"Wird getestet":"Verbindung testen"}</button></div>
+    <p class="small soft" id="unsaved" hidden>Speichere zuerst, getestet wird der gespeicherte Speicherort.</p>
+    <div role="status">${t&&!t.busy?`<p class="result ${t.ok?"ok":"bad"}"><span aria-hidden="true">${t.ok?"✓":"✕"}</span><span><b>${t.ok?"Verbindung klappt.":"Verbindung klappt nicht."}</b> ${esc(t.text)}</span></p>`:""}</div></section>
+    ${full?`<p class="note">„Inhalt“, „Minecraft-Server“ und „Eigener Server für Berichte“ gelten nur, wenn du aus der Instanz veröffentlichst. Bei einer .mrpack kommt das aus dem Pack, genau wie die Kategorien der Mods (<span class="mono">servers.dat</span>, <span class="mono">config/psychose-regeln.toml</span>).</p>
     <section class="sec"><h2>Inhalt</h2><div class="list">
     ${field("minecraft","Minecraft","",a.minecraft)}${field("neoforge","NeoForge","Wird aus dem Launcher übernommen, wenn möglich.",a.neoforge)}
     ${field("include","Mitliefern","Ordner neben den Mods, mit Komma getrennt.",a.include.join(", "))}${field("exclude","Nie mitliefern","",a.exclude.join(", "))}</div></section>
@@ -227,13 +263,21 @@ const PAGE={
     ${field("game.restarts","Tägliche Neustarts",`Uhrzeiten mit Komma, zum Beispiel 04:00, 16:00. Zeitzone: ${esc(zone(a))}`,a.game.restarts.join(", "))}</div><p class="small soft" style="margin-top:.6rem">Gilt ab der nächsten Veröffentlichung.</p></section>
     <section class="sec"><h2>Eigener Server für Berichte</h2><div class="list">${field("reports","Server für Berichte","Normalerweise leer lassen: Berichte kommen über euren Minecraft-Server an. Nur mit „psychose serve“ ausfüllen.",a.reports||"")}
     ${field("reports_token","Zugang dafür","","",`type="password"`)}</div></section>
-    <section class="sec"><h2>Discord</h2><div class="list">${field("discord","Webhook",a.discord?"Ist gespeichert. Jede neue Version wird dort gemeldet.":"Meldet jede neue Version in eurem Kanal. In Discord unter Kanal bearbeiten, Integrationen.","",`type="password" placeholder="${a.discord?"Unverändert":""}"`)}</div>${a.discord?`<div class="row-btn">${btn("discordOff","Discord abschalten").replace("<button","<button type=\"button\"")}</div>`:""}</section>`}
-    <div class="row-btn"><button class="btn main">Speichern</button></div></form>
-    <section class="sec"><h2>App für die Spieler</h2><div class="list"><div class="item"><span class="grow"><h3>${S.appInfo?.version?`Version ${esc(S.appInfo.version)} ist verteilt`:"Neue Versionen kommen von selbst"}</h3><p>Normalerweise nichts zu tun: Alle Apps holen sich neue Versionen selbst von GitHub. Nur für eigene Pakete wählst du hier „-setup.exe“ und „.AppImage“.</p></span>${btn("appPublish","Dateien wählen")}</div>
-    ${Object.entries(S.appInfo?.links||{}).map(([os,u])=>copy(u,os==="windows"?"Download für Windows":"Download für Linux","Zum Weitergeben an neue Spieler.")).join("")}</div></section>
+    <section class="sec"><h2>Discord</h2><div class="list">${field("discord","Webhook",a.discord?"Ist gespeichert. Jede neue Version wird dort gemeldet.":"Meldet jede neue Version in eurem Kanal. In Discord unter Kanal bearbeiten, Integrationen.","",`type="password" placeholder="${a.discord?"Unverändert":""}"`)}</div>${a.discord?`<div class="row-btn">${btn("discordOff","Discord abschalten").replace("<button",'<button type="button"')}</div>`:""}</section>
+    <div class="row-btn"><button class="btn main">Speichern</button></div>`:""}</form>
+    ${players(a,copy)}
     <p class="note"><b>Schlüssel sichern.</b> Ohne diese Datei und deinen Code kann niemand mehr Updates veröffentlichen: <span class="mono">${esc(a.key_file)}</span></p><div class="row-btn">${btn("show","Schlüssel zeigen",{path:a.key_file})}</div>`;
   }
 };
+
+/* App und Serverprogramm: Bei GitHub-Releases liegen sie schon dort, sonst lassen sie sich mitnehmen. */
+function players(a,copy){
+  const i=S.appInfo,names={windows:"Windows",linux:"Linux (AppImage)",deb:"Linux (deb)"},srv={linux:"Linux",windows:"Windows"};
+  const links=(l,n,title,info)=>Object.entries(l||{}).filter(([,u])=>u).map(([os,u])=>copy(u,`${title} für ${n[os]||esc(os)}`,info)).join("");
+  return `<section class="sec"><h2>App für die Spieler</h2><div class="list"><div class="item"><span class="grow"><h3>${i?.version?`Version ${esc(i.version)} ist verteilt`:"Neue Versionen kommen von selbst"}</h3><p>${a.release?"Normalerweise nichts zu tun: Alle Apps holen sich neue Versionen selbst von GitHub. Nur eigene Pakete wählst du hier.":"Apps und Server suchen neue Versionen bei GitHub und auf deinem Speicherort. Übernimmst du sie, braucht niemand mehr GitHub."} Als eigene Pakete gehen „-setup.exe“, „.AppImage“ und „.deb“.</p></span><span class="acts">${a.release?"":`<button class="btn" data-act="mirror" ${S.mirroring?"disabled":""}>${S.mirroring?"Wird übernommen":"Von GitHub übernehmen"}</button>`}${btn("appPublish","Dateien wählen")}</span></div>
+  ${links(i?.links,names,"App","Zum Weitergeben an neue Spieler.")}
+  ${i?.server?`<div class="item"><span class="grow"><h3>Serverprogramm Version ${esc(i.server)}</h3><p>Für den Minecraft-Server.</p></span></div>`:""}${links(i?.server_links,srv,"Serverprogramm","Auf dem Minecraft-Server herunterladen.")}</div></section>`;
+}
 
 /* Ersatz für die Systembenachrichtigung: lässt sich nach rechts wegwischen. */
 function toast(title,text){
@@ -274,7 +318,14 @@ function draw(force){
   if(S.view==="mods")mods();
   const n=key&&$(key,main);if(n&&n!==document.activeElement){n.focus({preventScroll:true});try{n.setSelectionRange(sel,sel)}catch{}}
   const l=$("#live-steps");if(l)l.scrollTop=l.scrollHeight;
+  if(S.view==="place")unsaved();
   if(D.job)bar.set(D.job.total?D.job.done/D.job.total:0,true);
+}
+/* Der Test gilt dem gespeicherten Stand, mit offenen Eingaben wäre er irreführend */
+function unsaved(){
+  const f=$("#conf");if(!f)return;
+  const dirty=(S.kind&&S.kind!==kindOf(S.admin))||[...f.querySelectorAll("[data-conf]")].some(i=>i.value!==i.dataset.saved);
+  $("[data-act=test]",f).disabled=dirty||!S.admin.to||!!S.test?.busy;$("#unsaved",f).hidden=!dirty;
 }
 function selector(e){
   if(e.id)return `#${CSS.escape(e.id)}`;
@@ -284,7 +335,7 @@ let loading=null,again=false;
 /* Viele Meldungen auf einmal führen nur zu einer Abfrage. */
 function refresh(){
   if(loading){again=true;return loading}
-  return loading=(async()=>{do{again=false;await load();draw();if(!S.server)askServer()}while(again)})().catch(fail).finally(()=>loading=null);
+  return loading=(async()=>{do{again=false;await load();draw();if(!S.server)askServer()}while(again)})().catch(fail).finally(()=>{loading=null;if(again)refresh()}); // eine Meldung kurz vor Schluss ginge sonst verloren
 }
 const say=t=>{$("#live").textContent="";requestAnimationFrame(()=>$("#live").textContent=t)};
 const msg=e=>typeof e==="string"?e:e?.message||String(e);
@@ -391,7 +442,7 @@ function askCode(){
       if(!first)await api.call("admin_unlock",{code:i.value});
       else if(b.value==="import"){const [file]=await api.pick("key");if(!file)return;await api.call("admin_import",{code:i.value,file})}
       else await api.call("admin_create",{code:i.value});
-      d.close();S.role="admin";S.view="publish";S.admin=S.cmp=S.reports=null;await go("publish");adminLoad(true);
+      d.close();S.role="admin";S.view="publish";resetAdmin();await go("publish");adminLoad(true);
     }catch(x){i.value="";i.focus();$("#cde",d).textContent=msg(x)}finally{b.disabled=false}};
 }
 async function adminLoad(compare){
@@ -399,12 +450,18 @@ async function adminLoad(compare){
     S.admin=await api.call("admin_status");draw();
     api.call("admin_reports").then(r=>S.reports=r,e=>S.reports={err:msg(e)}).then(()=>S.role==="admin"&&draw());
     api.call("admin_app").then(r=>S.appInfo=r,()=>{}).then(()=>S.role==="admin"&&draw());
-    if(compare&&S.admin.source&&S.admin.to&&!S.admin.release&&(S.admin.token||S.admin.folder))await runCompare();
+    if(compare&&S.way==="instance"&&S.admin.source&&S.admin.to&&!S.admin.release&&(S.admin.token||S.admin.folder))await runCompare();
   }catch(e){fail(e)}
 }
 async function runCompare(){
   S.cmp=null;S.cmpErr="";
   try{S.cmp=await api.call("admin_compare");S.version=S.cmp.next||""}catch(e){S.cmpErr=msg(e)}
+  await refresh();
+}
+
+async function runPack(file){
+  Object.assign(S,{mrFile:file,mr:null,mrErr:""});draw();
+  try{S.mr=await api.call("admin_pack",{file});S.version=S.mr.next||""}catch(e){S.mrErr=msg(e)}
   await refresh();
 }
 
@@ -426,16 +483,30 @@ const ACT={
   open:b=>api.call("open_launcher",{kind:b.dataset.kind}), show:b=>api.show(b.dataset.path), cancelImport:b=>call("cancel_import",{id:b.dataset.id},b),
   pickJar:async()=>addFiles(await api.pick("jar")),
   ver:()=>{clearTimeout(tapTimer);tapTimer=setTimeout(()=>taps=0,1500);if(++taps>=5){taps=0;askCode()}},
-  leave:()=>{S.role="player";S.admin=S.cmp=null;api.call("admin_lock").catch(()=>{});return go("home")},
+  leave:()=>{S.role="player";resetAdmin();api.call("admin_lock").catch(()=>{});return go("home")},
   newcat:()=>{S.naming=true;mods();$("#newcat").focus()},
   copy:async b=>{const t=b.textContent;if(t==="Kopiert")return;await navigator.clipboard.writeText(b.dataset.text);b.textContent="Kopiert";setTimeout(()=>b.textContent=t,1500)},
   compare:()=>runCompare(),
+  pickPack:async()=>{const [file]=await api.pick("mrpack");if(file)await runPack(file)},
+  packAgain:()=>runPack(S.mrFile),
+  pickDir:async()=>{const [dir]=await api.pick("folder");if(!dir)return;S.conf["f-folder"]=dir;const i=$("#f-folder");if(i)i.value=dir;unsaved()},
+  test:async()=>{S.test={busy:true};draw();
+    try{S.test=await api.call("admin_test")}catch(e){S.test={ok:false,text:msg(e)}}
+    draw();say(`${S.test.ok?"Verbindung klappt":"Verbindung klappt nicht"}. ${S.test.text}`)},
+  mirror:async()=>{S.mirroring=true;draw();
+    try{const r=await call("admin_mirror",{}),got=[r.app&&`App ${r.app}`,r.server&&`Serverprogramm ${r.server}`].filter(Boolean);
+      if(got.length)toast("Übernommen",`${got.join(" und ")} ${got.length===1?"liegt":"liegen"} jetzt auf deinem Speicherort.${S.admin.folder?" Lade den Ordner noch hoch.":""}`);else toast("Nichts Neues","Auf deinem Speicherort liegt schon die neueste Version.");
+      await adminLoad()}finally{S.mirroring=false;draw()}},
   srcFolder:async()=>{const [source]=await api.pick("folder");if(source){await api.call("admin_config",{source});await adminLoad(true)}},
   rule:async b=>{const {file,do:action}=b.dataset;
     if(action!=="url"){await api.call("admin_rule",{file,action});return runCompare()}
     const d=dialog(`<form><h2>Link zu ${esc(file)}</h2><p class="soft">Direkter Download-Link, der bei allen Spielern funktioniert.</p><input type="text" name="url" class="wide" aria-label="Link" placeholder="https://…"><p class="remove small" role="alert"></p><div class="row-btn">${CLOSE}<button class="btn main">Übernehmen</button></div></form>`,"Link");
     $("form",d).onsubmit=async e=>{e.preventDefault();try{await api.call("admin_rule",{file,action,url:e.target.url.value.trim()});d.close();runCompare()}catch(x){$("[role=alert]",d).textContent=msg(x)}}},
-  publish:async b=>{const r=await call("admin_publish",{version:S.version,notes:S.notes},b);S.cmp=null;S.notes="";toast(`Version ${r.version} ist veröffentlicht`,`Alle Spieler bekommen sie automatisch.${r.discord?` In Discord kam nichts an: ${r.discord}.`:""}`);await adminLoad(true)},
+  publish:async b=>{
+    /* Schlägt es fehl, bleibt alles stehen für den nächsten Versuch */
+    const r=await call("admin_publish",{version:S.version,notes:S.notes,...(S.way==="mrpack"?{file:S.mr.file||S.mrFile}:{})},b);
+    Object.assign(S,{cmp:null,mr:null,mrFile:"",notes:""});
+    toast(`Version ${r.version} ist veröffentlicht`,`${S.admin.folder?"Lade jetzt den Inhalt des Ordners hoch, latest.json zuletzt. Ist er schon der Webordner, ist nichts zu tun.":"Alle Spieler bekommen sie automatisch."}${r.discord?` In Discord kam nichts an: ${r.discord}.`:""}`);await adminLoad(true)},
   feedback:()=>feedbackDialog(), appNow:async b=>{b.disabled=true;await api.updateApp()},
   preset:async b=>{await call("admin_preset",{},b);toast("Code und Config-Datei sind fertig","Der Code steht oben zum Kopieren.");await adminLoad()},
   appPublish:async b=>{const files=await api.pick("app");if(!files.length)return;const r=await call("admin_app_publish",{files},b);toast(`App ${r.version} ist verteilt`,"Alle Spieler bekommen sie automatisch.");await adminLoad()},
@@ -449,19 +520,28 @@ document.addEventListener("click",e=>{
   else if(d.go)go(d.go).catch(fail);
   else if(d.cat){S.cat=d.cat;mods()}
   else if(d.topic){S.topic=d.topic;draw(true)}
+  else if(d.pick==="kind"){S.kind=d.val;S.test=null;draw()}
+  else if(d.pick==="way"){S.way=d.val;store("weg",d.val);S.version=found()?.next||"";draw();if(d.val==="instance"&&!S.cmp&&!S.cmpErr)adminLoad(true)}
   else if(d.pick){S[d.pick]=d.val;b.parentNode.querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",x===b));if(d.pick==="mode")look(true);else mods()}
 });
 document.addEventListener("submit",e=>{
   if(e.target.id==="invite"){e.preventDefault();const b=$("button",e.target);S.inviteErr="";call("source",{invite:S.invite},b).then(async()=>{
     // Bei genau einem Launcher gibt es nichts zu fragen
     await load();if(isSetup()&&S.picked.size===1){draw();await ACT.install()}}).catch(x=>{S.inviteErr=msg(x);draw()})}
-  if(e.target.id==="conf"){e.preventDefault();const v={},b=$(".main",e.target);b.disabled=true;
+  if(e.target.id==="conf"){e.preventDefault();const v={},b=e.submitter||$(".main",e.target),kind=S.kind||kindOf(S.admin);
     for(const i of e.target.querySelectorAll("[data-conf]"))v[i.dataset.conf]=/clude$/.test(i.dataset.conf)?i.value.split(",").map(x=>x.trim()).filter(Boolean):i.value;
     const list=x=>x.split(",").map(x=>x.trim()).filter(Boolean),g=k=>{const x=v["game."+k];delete v["game."+k];return x.trim()};
     if("game.address" in v)v.game={address:g("address"),name:g("name"),restarts:list(g("restarts")).map(t=>t.replace(/^(\d):/,"0$1:")),zone:zone(S.admin)};
-    api.call("admin_config",v).then(()=>{toast("Gespeichert","Der Zugang ist mit deinem Code verschlüsselt.");last="";return adminLoad(true)}).catch(fail).finally(()=>b.disabled=false)}
+    /* „pack.example.de/x“ hielte der Updater sonst für ein GitHub-Repo */
+    v.to=v.to.trim();
+    if(kind!=="gh"&&!/^(https?:\/\/|github:)/i.test(v.to))return fail("Die Adresse muss mit https:// beginnen.");
+    if(kind==="dir"&&!v.folder.trim())return fail("Wähle noch den Ordner.");
+    v.folder=kind==="dir"?v.folder.trim():"";
+    b.disabled=true;
+    api.call("admin_config",v).then(()=>{toast("Gespeichert",v.token?"Der Zugang ist mit deinem Code verschlüsselt.":"Die Änderungen gelten ab sofort.");Object.assign(S,{kind:null,conf:{},test:null,cmp:null,cmpErr:"",mr:null,mrFile:"",mrErr:""});last="";return adminLoad(true)}).catch(fail).finally(()=>b.disabled=false)}
 });
-document.addEventListener("input",e=>{const t=e.target;if(t.id==="q"){S.q=t.value;mods()}if(t.id==="notes")S.notes=t.value;if(t.id==="version")S.version=t.value;if(t.id==="inv")S.invite=t.value});
+document.addEventListener("input",e=>{const t=e.target;if(t.id==="q"){S.q=t.value;mods()}if(t.id==="notes")S.notes=t.value;if(t.id==="version")S.version=t.value;if(t.id==="inv")S.invite=t.value;
+  if(t.dataset.conf){if(t.value===t.dataset.saved)delete S.conf[t.id];else S.conf[t.id]=t.value;unsaved()}});
 document.addEventListener("change",e=>{const t=e.target,d=t.dataset;
   if(t.name==="theme"){S.theme=t.value;look(true)}
   else if(d.pickl){S.picked[t.checked?"add":"delete"](d.pickl);const m=$("[data-act=install]");m.textContent=setupLabel();m.disabled=!S.picked.size}

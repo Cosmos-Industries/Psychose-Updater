@@ -8,7 +8,8 @@ pub enum Location {
     /// `github:besitzer/repo` oder `github:besitzer/repo@branch`, das Repo muss öffentlich sein
     Github { owner: String, repo: String, branch: String, raw: String, api: String },
     /// `https://pack.example.de/psychose`
-    Web { base: String },
+    /// `modrinth` braucht nur ein Modpack als .mrpack, Tests setzen dort einen Nachbau ein
+    Web { base: String, modrinth: String },
     /// `release:besitzer/repo`: Der Admin lädt das Modpack auf GitHub von Hand als Release hoch.
     /// Daneben liegen am selben Ort (`home`) die Versionen der App.
     Releases { list: String, modrinth: String, home: Box<Location> },
@@ -23,7 +24,7 @@ impl std::str::FromStr for Location {
             let home: Location = if r.contains("://") { r.parse()? } else { format!("github:{r}").parse()? };
             let list = match &home {
                 Location::Github { owner, repo, api, .. } => format!("{api}/repos/{owner}/{repo}/releases?per_page=20"),
-                Location::Web { base } => format!("{base}/releases"),
+                Location::Web { base, .. } => format!("{base}/releases"),
                 Location::Releases { .. } => bail!("Ungültige Adresse: {s}"),
             };
             return Ok(Location::Releases { list, modrinth: crate::publish::MODRINTH.into(), home: Box::new(home) });
@@ -34,7 +35,7 @@ impl std::str::FromStr for Location {
             if s.contains(['?', '#']) {
                 bail!("Die Adresse darf kein ? oder # enthalten: {s}");
             }
-            return Ok(Location::Web { base: s.into() });
+            return Ok(Location::Web { base: s.into(), modrinth: crate::publish::MODRINTH.into() });
         };
         let (name, branch) = gh.split_once('@').unwrap_or((gh, "main"));
         let (owner, repo) = name.split_once('/').context("GitHub-Repo fehlt: github:besitzer/repo")?;
@@ -60,7 +61,7 @@ impl Location {
         match self {
             Location::Releases { home, .. } => home.url(path),
             Location::Github { owner, repo, branch, raw, .. } => format!("{raw}/{owner}/{repo}/{branch}/{encoded}"),
-            Location::Web { base } => format!("{base}/{encoded}"),
+            Location::Web { base, .. } => format!("{base}/{encoded}"),
         }
     }
 
@@ -77,6 +78,18 @@ impl Location {
     pub fn release(&self, latest: &Latest, cache: &Path) -> Result<Release> {
         if let Location::Releases { modrinth, .. } = self {
             return releases::load(latest, modrinth, cache);
+        }
+        if latest.format == 2 {
+            let modrinth = match self {
+                Location::Web { modrinth, .. } => modrinth,
+                _ => crate::publish::MODRINTH,
+            };
+            if latest.pack_sha256.is_empty() {
+                bail!("latest.json ist ungültig");
+            }
+            let at = Latest { path: self.url(&latest.path), ..latest.clone() };
+            // Nach außen bleibt der unterschriebene Stand, wie er ist
+            return Ok(Release { latest: latest.clone(), ..releases::load(&at, modrinth, cache)? });
         }
         Release::load(latest, |path, limit| http::get(&self.url(path), limit))
     }

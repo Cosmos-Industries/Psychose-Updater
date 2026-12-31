@@ -128,7 +128,8 @@ pub fn feedback(dirs: &Dirs, topic: &str, kind: &str, i: Option<&Install>, name:
 pub fn send(base: &str, text: &str) -> Result<bool> {
     let (code, body) = http::send(http::Method::Post, &format!("{base}/berichte"), &[("content-type", "text/plain; charset=utf-8")], text.as_bytes())?;
     match code {
-        200 | 201 => Ok(true),
+        // Ein Webserver, der nur Dateien ausliefert, antwortet manchmal mit seiner Startseite
+        200 | 201 => Ok(!body.trim_ascii_start().starts_with(b"<")),
         403 | 404 | 405 | 501 => Ok(false),
         429 => bail!("Der Server hat gerade schon viele Berichte bekommen. Bitte später noch einmal."),
         _ => bail!("Der Server antwortet mit Fehler {code}: {}", http::short(&body)),

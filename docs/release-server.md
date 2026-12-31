@@ -7,4 +7,6 @@ Das Programm `psychose` für den Minecraft-Server. Es gleicht die Mods ab und ri
 
 Zum Einrichten eines der beiden Pakete nehmen. Die einzelnen Dateien `psychose-server-linux-x64` und `….exe` braucht das Programm, um sich selbst zu erneuern.
 
-Die Schritt-für-Schritt-Anleitung liegt als `server-admin.md` mit im Paket.
+Das Modpack kommt von GitHub oder von einem eigenen Server. Als solchen kann man dieses Programm auch selbst starten (`psychose serve`).
+
+Die Schritt-für-Schritt-Anleitung liegt als `server-admin.md` mit im Paket, alles zum Speicherort als `speicherort.md`.
